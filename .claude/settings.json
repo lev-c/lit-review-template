@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./zotero.cmd help)",
+      "Bash(./zotero.cmd test)",
+      "Bash(./zotero.cmd collections)",
+      "Bash(./zotero.cmd list *)",
+      "Bash(./zotero.cmd has *)",
+      "Bash(./zotero.cmd add-doi *)",
+      "Bash(./zotero.cmd tag *)",
+      "PowerShell(.\\zotero.cmd help)",
+      "PowerShell(.\\zotero.cmd test)",
+      "PowerShell(.\\zotero.cmd collections)",
+      "PowerShell(.\\zotero.cmd list *)",
+      "PowerShell(.\\zotero.cmd has *)",
+      "PowerShell(.\\zotero.cmd add-doi *)",
+      "PowerShell(.\\zotero.cmd tag *)",
+      "PowerShell(./zotero.cmd help)",
+      "PowerShell(./zotero.cmd test)",
+      "PowerShell(./zotero.cmd collections)",
+      "PowerShell(./zotero.cmd list *)",
+      "PowerShell(./zotero.cmd has *)",
+      "PowerShell(./zotero.cmd add-doi *)",
+      "PowerShell(./zotero.cmd tag *)"
+    ],
+    "ask": [
+      "Bash(./zotero.cmd *--yes*)",
+      "PowerShell(.\\zotero.cmd *--yes*)",
+      "PowerShell(./zotero.cmd *--yes*)"
+    ],
+    "deny": [
+      "Read(~/.zotero-claude/**)",
+      "Edit(~/.zotero-claude/**)",
+      "Bash(*zotero-claude*)",
+      "PowerShell(*zotero-claude*)",
+      "Bash(*zotero.ps1*)",
+      "PowerShell(*zotero.ps1*)"
+    ]
+  }
+}

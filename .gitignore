@@ -1,0 +1,13 @@
+# Project-specific files: never publish these
+zotero.json
+pdfs/*
+!pdfs/.gitkeep
+notes/*
+!notes/00_project_brief.md
+
+# Anything that could hold a key
+*.key
+key.dat
+.zotero-claude/
+.env
+.claude/settings.local.json
