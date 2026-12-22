@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    # Intel: GitHub often has no free Apple Silicon (arm64) Mac, and then cancels the job unrun after 15 minutes in the queue.
+    # The helper uses only osascript, curl and the Keychain, which work the same on both.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

@@ -16,6 +16,8 @@
 - New skill extract-data (form agreed with the user and recorded in the brief, pilot on 2-3 papers, full text only, page numbers, NR,
   never guess, second checker). find-papers (whats-new), screen (the exact counts form, `prisma`), synthesize, CLAUDE.md, README,
   settings and the brief template (an empty "Data extraction form" section) updated.
+- The Mac test job runs on `macos-26-intel`: on `macos-latest` (Apple Silicon) GitHub twice found no free machine and cancelled the
+  job unrun after 15 minutes in the queue.
 - Tests: scenario files may be in subfolders; files written by a command are compared byte for byte between the helpers; 10 new
   scenarios (48 in all).
 
