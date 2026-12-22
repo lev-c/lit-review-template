@@ -43,6 +43,8 @@ Search results without ", open access" are probably paywalled. Do **not** add th
 4. Papers already in the library but not in the collection: `zotero file ITEMKEY ... --collection "NAME"` (preview, then `--yes`).
 5. New papers have no reading status yet. Offer to mark those without a PDF `to-pull` (`zotero status to-pull KEY ...`, preview, then `--yes`); `zotero missing-pdfs --collection "NAME"` later lists them with links for downloading.
 
+To reorganize collections (move papers between them, rename or nest collections), use the organize-library skill.
+
 If the key is read-only, the preview says so and lists the DOIs for Zotero's magic wand (Add Item by Identifier): give the user that list.
 
 Update `notes/STATUS.md` (numbers, next steps) when done.

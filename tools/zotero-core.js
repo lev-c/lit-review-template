@@ -79,7 +79,7 @@ var ZoteroCore = (function () {
     var body = opts.body === undefined || opts.body === null ? null : JSON.stringify(opts.body);
     if (body !== null) {
       headers["Content-Type"] = "application/json; charset=utf-8";
-      if (method === "POST") headers["Zotero-Write-Token"] = randomHex(32);
+      if (opts.create) headers["Zotero-Write-Token"] = randomHex(32);   // creating only (updates carry versions instead)
     }
     var r;
     for (var attempt = 0; ; attempt++) {
@@ -176,9 +176,37 @@ var ZoteroCore = (function () {
       if (rest[i].indexOf("--") === 0) { flags[rest[i]] = true; continue; }
       words.push(rest[i]);
     }
-    return { words: words, opts: opts, yes: !!flags["--yes"] };
+    var unique = [];
+    words.forEach(function (w) { if (unique.indexOf(w) < 0) unique.push(w); });
+    return { words: words, unique: unique, opts: opts, flags: flags, yes: !!flags["--yes"] };
   }
   function getCollections(io, lib) { return getAll(io, lib, "/collections"); }
+  function collectionNames(cols) { var n = {}; cols.forEach(function (c) { n[c.key] = c.data.name; }); return n; }
+  function collectionLabel(names, keys) { return keys.map(function (x) { return own(names, x) ? names[x] : x; }).join(", "); }
+
+  // Reads items by key, 50 per request. Returns key -> item; keys that do not exist are simply absent.
+  function validKey(k) { return /^[A-Z0-9]{8}$/.test(k); }
+  function fetchItems(io, lib, keys) {
+    var found = {}, ok = keys.filter(validKey);
+    for (var i = 0; i < ok.length; i += 50) {
+      (zotero(io, "GET", "/" + lib + "/items?itemKey=" + ok.slice(i, i + 50).join(",")).data || []).forEach(function (it) { found[it.key] = it; });
+    }
+    return found;
+  }
+  // Changes up to 50 objects per request. Each object has its key, its version and only the fields to change (Zotero leaves the
+  // others as they are). An object changed by someone else since it was read is refused by Zotero and reported here.
+  function batchWrite(io, lib, kind, objects, doneText) {
+    for (var i = 0; i < objects.length; i += 50) {
+      var batch = objects.slice(i, i + 50);
+      var r = zotero(io, "POST", "/" + lib + "/" + kind, { body: batch });
+      var failed = (r.data && r.data.failed) || {};
+      batch.forEach(function (o, j) {
+        var f = own(failed, String(j)) ? failed[String(j)] : null;
+        if (f) io.out("FAILED " + o.key + " : " + str(f.message) + (Number(f.code) === 412 ? " (it changed in the meantime; run the command again)" : ""));
+        else io.out(doneText(o));
+      });
+    }
+  }
   // Accepts a collection key or its exact name (any case).
   function resolveCollection(cols, value) {
     var byKey = cols.filter(function (c) { return c.key === value; });
@@ -389,7 +417,7 @@ var ZoteroCore = (function () {
     }
     if (readOnly(io)) die("This project's Zotero key can only read, so nothing was added. To add these yourself: in Zotero, click the magic wand " +
       "(Add Item by Identifier) and paste: " + plan.map(function (p) { return p.DOI; }).join(" "));
-    var r = zotero(io, "POST", "/" + lib + "/items", { body: plan });
+    var r = zotero(io, "POST", "/" + lib + "/items", { body: plan, create: true });
     var ok = Object.keys(r.data.successful || {}).length, failed = r.data.failed || {}, bad = Object.keys(failed).length;
     io.out("Written: " + ok + "; failed: " + bad);
     Object.keys(failed).forEach(function (k) { io.out("  failed: " + failed[k].message); });
@@ -399,29 +427,74 @@ var ZoteroCore = (function () {
   function cmdFile(io, rest) {
     var a = parseArgs(rest);
     if (!a.opts["--collection"] || !a.words.length) die("Usage: file ITEMKEY [ITEMKEY ...] --collection KEY-or-name [--yes]");
-    var lib = getLibrary(io), cols = getCollections(io, lib), target = resolveCollection(cols, a.opts["--collection"]), coll = target.key;
-    var names = {};
-    cols.forEach(function (c) { names[c.key] = c.data.name; });
+    var lib = getLibrary(io), cols = getCollections(io, lib), coll = resolveCollection(cols, a.opts["--collection"]).key, names = collectionNames(cols);
     io.out("Collection " + coll + " : " + names[coll]);
-    var plan = [];
-    a.words.forEach(function (k) {
-      var r = zotero(io, "GET", "/" + lib + "/items/" + k);
-      var d = r.data.data;
+    var items = fetchItems(io, lib, a.unique), plan = [];
+    a.unique.forEach(function (k) {
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data;
       if (d.parentItem) { io.out("SKIP " + k + " : a note or attachment, not a top-level item (file its parent item instead)"); return; }
       var current = (d.collections || []).filter(function (x) { return x; });
-      var label = current.map(function (x) { return own(names, x) ? names[x] : x; }).join(", ") || "(unfiled)";
       if (current.indexOf(coll) >= 0) { io.out("ALREADY THERE " + k + " : " + d.title); return; }
       io.out("PLAN " + k + " : " + d.title);
-      io.out("     now in: " + label);
-      plan.push({ key: k, version: str(r.data.version), collections: current.concat([coll]) });
+      io.out("     now in: " + (collectionLabel(names, current) || "(unfiled)"));
+      plan.push({ key: k, version: items[k].version, collections: current.concat([coll]) });
     });
     if (!plan.length) return;
     if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to file these items."); return; }
     guardWrite(io);
-    plan.forEach(function (p) {
-      zotero(io, "PATCH", "/" + lib + "/items/" + p.key, { body: { collections: p.collections }, headers: { "If-Unmodified-Since-Version": p.version } });
-      io.out("Filed " + p.key);
+    batchWrite(io, lib, "items", plan, function (p) { return "Filed " + p.key; });
+  }
+
+  // Takes items out of one collection. They stay in the library and in their other collections.
+  function cmdUnfile(io, rest) {
+    var a = parseArgs(rest);
+    if (!a.opts["--collection"] || !a.words.length) die("Usage: unfile ITEMKEY [ITEMKEY ...] --collection KEY-or-name [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib), coll = resolveCollection(cols, a.opts["--collection"]).key, names = collectionNames(cols);
+    io.out("Collection " + coll + " : " + names[coll]);
+    var items = fetchItems(io, lib, a.unique), plan = [];
+    a.unique.forEach(function (k) {
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data;
+      if (d.parentItem) { io.out("SKIP " + k + " : a note or attachment, not a top-level item (unfile its parent item instead)"); return; }
+      var current = (d.collections || []).filter(function (x) { return x; });
+      if (current.indexOf(coll) < 0) { io.out("NOT THERE " + k + " : " + d.title); return; }
+      var remaining = current.filter(function (x) { return x !== coll; });
+      io.out("PLAN " + k + " : " + d.title);
+      io.out("     stays in: " + (collectionLabel(names, remaining) || "(no collection: it stays in the library, under Unfiled Items)"));
+      plan.push({ key: k, version: items[k].version, collections: remaining });
     });
+    if (!plan.length) return;
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to take these items out of the collection."); return; }
+    guardWrite(io);
+    batchWrite(io, lib, "items", plan, function (p) { return "Unfiled " + p.key; });
+  }
+
+  // Moves items from one collection to another (their other collections stay).
+  function cmdMove(io, rest) {
+    var a = parseArgs(rest);
+    if (!a.opts["--from"] || !a.opts["--to"] || !a.words.length) die("Usage: move ITEMKEY [ITEMKEY ...] --from KEY-or-name --to KEY-or-name [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib), names = collectionNames(cols);
+    var from = resolveCollection(cols, a.opts["--from"]).key, to = resolveCollection(cols, a.opts["--to"]).key;
+    if (from === to) die("--from and --to are the same collection.");
+    io.out("From " + from + " : " + names[from] + "   To " + to + " : " + names[to]);
+    var items = fetchItems(io, lib, a.unique), plan = [];
+    a.unique.forEach(function (k) {
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data;
+      if (d.parentItem) { io.out("SKIP " + k + " : a note or attachment, not a top-level item (move its parent item instead)"); return; }
+      var current = (d.collections || []).filter(function (x) { return x; });
+      if (current.indexOf(from) < 0) { io.out("NOT IN " + names[from] + " " + k + " : " + d.title + "  (to add it: file " + k + " --collection " + to + ")"); return; }
+      var after = current.filter(function (x) { return x !== from; });
+      if (after.indexOf(to) < 0) after.push(to);
+      io.out("PLAN " + k + " : " + d.title);
+      io.out("     " + collectionLabel(names, current) + "  ->  " + collectionLabel(names, after));
+      plan.push({ key: k, version: items[k].version, collections: after });
+    });
+    if (!plan.length) return;
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to move these items."); return; }
+    guardWrite(io);
+    batchWrite(io, lib, "items", plan, function (p) { return "Moved " + p.key; });
   }
 
   // Adds tags (never removes any).
@@ -452,26 +525,98 @@ var ZoteroCore = (function () {
   function cmdStatus(io, rest) {
     var a = parseArgs(rest), status = a.words[0], keys = a.words.slice(1);
     if (STATUS_TAGS.indexOf(status) < 0 || !keys.length) die("Usage: status read-full|abstract-only|to-pull ITEMKEY [ITEMKEY ...] [--yes]");
-    var lib = getLibrary(io), plan = [];
-    keys.forEach(function (k) {
-      var r = zotero(io, "GET", "/" + lib + "/items/" + k), d = r.data.data, tags = d.tags || [];
+    var lib = getLibrary(io), plan = [], unique = parseArgs(keys).unique, items = fetchItems(io, lib, unique);
+    unique.forEach(function (k) {
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data, tags = d.tags || [];
       var current = tags.map(function (t) { return t.tag; }).filter(function (t) { return STATUS_TAGS.indexOf(t) >= 0; });
       if (current.length === 1 && current[0] === status) { io.out("ALREADY " + status + " " + k + " : " + d.title); return; }
       io.out("PLAN " + k + " : " + d.title);
       io.out("     status: " + (current.length ? current.join(", ") : "(none)") + " -> " + status);
       var others = keepTags(tags.filter(function (t) { return STATUS_TAGS.indexOf(t.tag) < 0; }));
-      plan.push({ key: k, version: str(r.data.version), tags: others.concat([{ tag: status }]) });
+      plan.push({ key: k, version: items[k].version, tags: others.concat([{ tag: status }]) });
     });
     if (!plan.length) return;
     if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to apply."); return; }
     guardWrite(io);
-    plan.forEach(function (p) {
-      zotero(io, "PATCH", "/" + lib + "/items/" + p.key, { body: { tags: p.tags }, headers: { "If-Unmodified-Since-Version": p.version } });
-      io.out("Set " + p.key + " to " + status);
+    batchWrite(io, lib, "items", plan, function (p) { return "Set " + p.key + " to " + status; });
+  }
+
+  function collectionPlace(names, parentKey) { return parentKey ? "inside " + names[parentKey] : "top level"; }
+  function siblingClash(cols, self, parentKey, name) {
+    return cols.filter(function (c) {
+      return c.key !== self && (c.data.parentCollection || false) === parentKey && str(c.data.name).toLowerCase() === name.toLowerCase();
+    })[0];
+  }
+
+  // Renames a collection.
+  function cmdRenameCollection(io, rest) {
+    var a = parseArgs(rest), name = a.words.slice(1).join(" ").trim();
+    if (a.words.length < 2 || !name) die("Usage: rename-collection KEY-or-name NEW NAME [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib), c = resolveCollection(cols, a.words[0]);
+    if (c.data.name === name) { io.out("ALREADY named \"" + name + "\": " + c.key); return; }
+    var clash = siblingClash(cols, c.key, c.data.parentCollection || false, name);
+    if (clash) die("A collection named \"" + clash.data.name + "\" already exists there (" + clash.key + ").");
+    io.out("PLAN rename " + c.key + " : " + c.data.name + " -> " + name);
+    if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to rename it."); return; }
+    guardWrite(io);
+    batchWrite(io, lib, "collections", [{ key: c.key, version: c.version, name: name }], function () { return "Renamed " + c.key; });
+  }
+
+  // Moves a collection inside another one, or to the top level (with everything in it).
+  function cmdMoveCollection(io, rest) {
+    var a = parseArgs(rest), top = !!a.flags["--top"];
+    if (!a.words.length || top === !!a.opts["--parent"]) die("Usage: move-collection KEY-or-name --parent KEY-or-name | --top [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib), names = collectionNames(cols), c = resolveCollection(cols, a.words.join(" "));
+    var target = top ? false : resolveCollection(cols, a.opts["--parent"]).key;
+    if (target) {
+      var p = target, steps = 0, byKey = {};
+      cols.forEach(function (x) { byKey[x.key] = x; });
+      while (p && steps++ < 1000) {
+        if (p === c.key) die("A collection cannot go inside itself or one of its own sub-collections.");
+        p = own(byKey, p) ? byKey[p].data.parentCollection || false : false;
+      }
+    }
+    var current = c.data.parentCollection || false;
+    if (current === target) { io.out("ALREADY there: " + c.key + " : " + c.data.name + " (" + collectionPlace(names, target) + ")"); return; }
+    var clash = siblingClash(cols, c.key, target, str(c.data.name));
+    if (clash) die("A collection named \"" + clash.data.name + "\" already exists there (" + clash.key + ").");
+    io.out("PLAN move collection " + c.key + " : " + c.data.name + "  (" + collectionPlace(names, current) + " -> " + collectionPlace(names, target) + ")");
+    if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to move it."); return; }
+    guardWrite(io);
+    batchWrite(io, lib, "collections", [{ key: c.key, version: c.version, parentCollection: target }], function () { return "Moved collection " + c.key; });
+  }
+
+  // Full details of items, with their abstracts (for sorting and screening).
+  function cmdDetails(io, rest) {
+    var a = parseArgs(rest);
+    if (!a.words.length && !a.opts["--collection"]) die("Usage: details ITEMKEY [ITEMKEY ...] | --collection KEY-or-name");
+    var lib = getLibrary(io), cols = getCollections(io, lib), names = collectionNames(cols), keys = a.unique.slice();
+    if (a.opts["--collection"]) {
+      var coll = resolveCollection(cols, a.opts["--collection"]).key;
+      cachedItems(syncCache(io, lib)).forEach(function (it) {
+        if (it.itemType !== "note" && it.itemType !== "attachment" && it.collections.indexOf(coll) >= 0 && keys.indexOf(it.key) < 0) keys.push(it.key);
+      });
+    }
+    var items = fetchItems(io, lib, keys);
+    keys.forEach(function (k, n) {
+      if (n) io.out("");
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data, cr = (d.creators || []).map(function (c) { return str(c.lastName || c.name); });
+      var who = cr.length ? (cr.length > 3 ? cr.slice(0, 3).join(", ") + " et al." : cr.join(", ")) : "(no author)";
+      var year = (str(d.date).match(/\d{4}/) || [""])[0];
+      var pub = [d.publicationTitle, d.bookTitle, d.proceedingsTitle, d.repository, d.publisher].filter(function (x) { return x; })[0] || "";
+      var tags = (d.tags || []).map(function (t) { return t.tag; });
+      io.out(k + "  " + who + " (" + year + ")  " + str(d.title));
+      io.out("     Type: " + str(d.itemType) + (pub ? "   In: " + pub : "") + (d.DOI ? "   DOI: " + d.DOI : ""));
+      io.out("     Collections: " + (collectionLabel(names, (d.collections || []).filter(function (x) { return x; })) || "(none)") +
+        "   Tags: " + (tags.length ? tags.join(", ") : "(none)"));
+      var abs = str(d.abstractNote).replace(/\s+/g, " ").trim();
+      io.out("     Abstract: " + (abs || "(no abstract in Zotero)"));
     });
   }
 
-  // Creates a collection (there is no command to delete or rename one).
+  // Creates a collection (there is no command to delete one).
   function cmdNewCollection(io, rest) {
     var a = parseArgs(rest), name = a.words.join(" ").trim();
     if (!name) die("Usage: new-collection NAME [--parent KEY-or-name] [--yes]");
@@ -483,7 +628,7 @@ var ZoteroCore = (function () {
     io.out("PLAN new collection: " + name + (parent ? " (inside " + parent.data.name + ")" : " (top level)"));
     if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to create it."); return; }
     guardWrite(io);
-    var r = zotero(io, "POST", "/" + lib + "/collections", { body: [{ name: name, parentCollection: parentKey }] });
+    var r = zotero(io, "POST", "/" + lib + "/collections", { body: [{ name: name, parentCollection: parentKey }], create: true });
     var made = (r.data.successful || {})["0"];
     if (!made) die("Zotero did not create the collection.");
     io.out("Created " + made.key + "  " + name);
@@ -728,6 +873,8 @@ var ZoteroCore = (function () {
       "  list [--collection C] [--tag NAME]",
       "                              list items",
       "  has DOI-or-title [...]      say which papers are already in the library",
+      "  details ITEMKEY [...] | --collection C",
+      "                              full details of items, with their abstracts",
       "  pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage",
       "  missing-pdfs [--collection C] [--style apa]",
       "                              items without a PDF: full reference and a link to download it",
@@ -748,12 +895,19 @@ var ZoteroCore = (function () {
       "  file ITEMKEY [ITEMKEY ...] --collection C [--yes]",
       "                              put items already in the library into a collection",
       "                              (keeps their other collections; makes no copies)",
+      "  unfile ITEMKEY [ITEMKEY ...] --collection C [--yes]",
+      "                              take items out of a collection (they stay in the library)",
+      "  move ITEMKEY [ITEMKEY ...] --from C --to C [--yes]",
+      "                              move items from one collection to another",
       "  tag ITEMKEY tag [tag ...] [--yes]",
       "                              add tags (adds only; never removes)",
       "  status read-full|abstract-only|to-pull ITEMKEY [...] [--yes]",
       "                              set the reading status (replaces the other two status tags)",
       "  new-collection NAME [--parent C] [--yes]",
       "                              create a collection",
+      "  rename-collection C NEW NAME [--yes]",
+      "  move-collection C --parent C | --top [--yes]",
+      "                              rename a collection, or move it inside another or to the top",
       "There is no delete command.",
     ].forEach(function (l) { io.out(l); });
   }
@@ -816,6 +970,11 @@ var ZoteroCore = (function () {
       case "has": return cmdHas(io, rest);
       case "add-doi": return cmdAddDoi(io, rest);
       case "file": return cmdFile(io, rest);
+      case "unfile": return cmdUnfile(io, rest);
+      case "move": return cmdMove(io, rest);
+      case "rename-collection": return cmdRenameCollection(io, rest);
+      case "move-collection": return cmdMoveCollection(io, rest);
+      case "details": return cmdDetails(io, rest);
       case "tag": return cmdTag(io, rest);
       case "status": return cmdStatus(io, rest);
       case "new-collection": return cmdNewCollection(io, rest);

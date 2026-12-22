@@ -196,7 +196,7 @@ function Explain-Status([int]$Code) {
 # Calls the Zotero API. Returns Status, Headers and Data (parsed JSON, or the text with -Text).
 # Waits and retries (twice) when Zotero says there were too many requests.
 function Invoke-Zotero {
-    param([string]$Method, [string]$Path, $Body = $null, [hashtable]$Extra = @{}, [switch]$Raw, [switch]$Text)
+    param([string]$Method, [string]$Path, $Body = $null, [hashtable]$Extra = @{}, [switch]$Raw, [switch]$Text, [switch]$Create)
     if (-not (Has-Key 'zotero')) { Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).' }
     $h = @{ 'Zotero-API-Version' = '3' }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
@@ -204,7 +204,7 @@ function Invoke-Zotero {
     if ($null -ne $Body) {
         $json = ConvertTo-Json -InputObject $Body -Depth 10 -Compress
         $h['Content-Type'] = 'application/json; charset=utf-8'
-        if ($Method -eq 'POST') { $h['Zotero-Write-Token'] = [guid]::NewGuid().ToString('N') }
+        if ($Create) { $h['Zotero-Write-Token'] = [guid]::NewGuid().ToString('N') }   # creating only (updates carry versions instead)
     }
     $attempt = 0
     while ($true) {
@@ -329,15 +329,47 @@ function Has-Tag($it, [string]$Tag) { return (@(@($it.tags) | ForEach-Object { [
 # ---------------------------------------------------------------- arguments and collections
 function Parse-Args($List) {
     $words = New-Object Collections.Generic.List[string]
-    $opts = @{}; $yes = $false
+    $unique = New-Object Collections.Generic.List[string]
+    $flags = New-Object 'Collections.Generic.Dictionary[string,bool]'
+    $opts = @{}
     for ($i = 0; $i -lt $List.Count; $i++) {
         if ($ValueOptions -ccontains $List[$i]) { $opts[$List[$i]] = if ($i + 1 -lt $List.Count) { $List[$i + 1] } else { '' }; $i++; continue }
-        if ($List[$i].StartsWith('--')) { if ($List[$i] -ceq '--yes') { $yes = $true }; continue }
+        if ($List[$i].StartsWith('--')) { $flags[$List[$i]] = $true; continue }
         $words.Add($List[$i])
+        if (-not $unique.Contains($List[$i])) { $unique.Add($List[$i]) }
     }
-    return [pscustomobject]@{ Words = $words.ToArray(); Opts = $opts; Yes = $yes }
+    return [pscustomobject]@{ Words = $words.ToArray(); Unique = $unique.ToArray(); Opts = $opts; Flags = $flags; Yes = $flags.ContainsKey('--yes') }
 }
 function Get-Collections([string]$Lib) { return ,(Get-All $Lib '/collections') }
+function Collection-Names($Cols) { $n = @{}; foreach ($c in $Cols) { $n[[string]$c.key] = [string]$c.data.name }; return $n }
+function Collection-Label([hashtable]$Names, $Keys) { return (@(@($Keys) | Where-Object { $_ } | ForEach-Object { if ($Names.ContainsKey($_)) { $Names[$_] } else { $_ } }) -join ', ') }
+
+# Reads items by key, 50 per request. Returns key -> item; keys that do not exist are simply absent.
+function Fetch-Items([string]$Lib, $Keys) {
+    $found = @{}
+    $ok = @(@($Keys) | Where-Object { $_ -cmatch '^[A-Z0-9]{8}$' })
+    for ($i = 0; $i -lt $ok.Count; $i += 50) {
+        $batch = $ok[$i..([Math]::Min($i + 50, $ok.Count) - 1)] -join ','
+        foreach ($it in @((Invoke-Zotero GET "/$Lib/items?itemKey=$batch").Data)) { if ($it) { $found[[string]$it.key] = $it } }
+    }
+    return $found
+}
+# Changes up to 50 objects per request. Each object has its key, its version and only the fields to change (Zotero leaves the
+# others as they are). An object changed by someone else since it was read is refused by Zotero and reported here.
+function Batch-Write([string]$Lib, [string]$Kind, $Objects, [scriptblock]$Done) {
+    for ($i = 0; $i -lt $Objects.Count; $i += 50) {
+        $batch = @($Objects[$i..([Math]::Min($i + 50, $Objects.Count) - 1)])
+        $r = Invoke-Zotero POST "/$Lib/$Kind" -Body $batch
+        $failed = if ($r.Data -and $r.Data.failed) { $r.Data.failed } else { $null }
+        for ($j = 0; $j -lt $batch.Count; $j++) {
+            $f = if ($failed) { $failed.PSObject.Properties["$j"] } else { $null }
+            if ($f) {
+                $extra = if ([int]$f.Value.code -eq 412) { ' (it changed in the meantime; run the command again)' } else { '' }
+                Say ("FAILED $($batch[$j].key) : $([string]$f.Value.message)$extra")
+            } else { Say (& $Done $batch[$j]) }
+        }
+    }
+}
 # Accepts a collection key or its exact name (any case).
 function Resolve-Collection($Cols, [string]$Value) {
     foreach ($c in $Cols) { if ([string]$c.key -ceq $Value) { return $c } }
@@ -547,7 +579,7 @@ function Cmd-AddDoi {
     }
     if (Test-ReadOnly) { Die ('This project''s Zotero key can only read, so nothing was added. To add these yourself: in Zotero, click the magic wand ' +
         "(Add Item by Identifier) and paste: $doiList") }
-    $r = Invoke-Zotero POST "/$lib/items" -Body @($plan)
+    $r = Invoke-Zotero POST "/$lib/items" -Body @($plan) -Create
     $ok = @($r.Data.successful.PSObject.Properties).Count; $bad = @($r.Data.failed.PSObject.Properties).Count
     Say "Written: $ok; failed: $bad"
     foreach ($f in $r.Data.failed.PSObject.Properties) { Say "  failed: $($f.Value.message)" }
@@ -560,21 +592,21 @@ function Cmd-File {
     $lib = Get-Library
     $cols = Get-Collections $lib
     $coll = [string](Resolve-Collection $cols $a.Opts['--collection']).key
-    $names = @{}
-    foreach ($c in $cols) { $names[[string]$c.key] = $c.data.name }
+    $names = Collection-Names $cols
     Say "Collection $coll : $($names[$coll])"
+    $items = Fetch-Items $lib $a.Unique
     $plan = @()
-    foreach ($k in $a.Words) {
-        $r = Invoke-Zotero GET "/$lib/items/$k"
-        $d = $r.Data.data
+    foreach ($k in $a.Unique) {
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
         if ($d.parentItem) { Say "SKIP $k : a note or attachment, not a top-level item (file its parent item instead)"; continue }
         $current = @(@($d.collections) | Where-Object { $_ } | ForEach-Object { [string]$_ })
-        $label = (@($current | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } }) -join ', ')
-        if (-not $label) { $label = '(unfiled)' }
         if ($current -ccontains $coll) { Say "ALREADY THERE $k : $($d.title)"; continue }
+        $label = Collection-Label $names $current
+        if (-not $label) { $label = '(unfiled)' }
         Say "PLAN $k : $($d.title)"
         Say "     now in: $label"
-        $plan += [pscustomobject]@{ Key = $k; Version = [string]$r.Data.version; Collections = [string[]](@($current) + $coll) }
+        $plan += [ordered]@{ key = $k; version = [long]$items[$k].version; collections = [string[]](@($current) + $coll) }
     }
     if ($plan.Count -eq 0) { return }
     if (-not $a.Yes) {
@@ -583,10 +615,76 @@ function Cmd-File {
         return
     }
     Assert-Write
-    foreach ($p in $plan) {
-        $null = Invoke-Zotero PATCH "/$lib/items/$($p.Key)" -Body @{ collections = $p.Collections } -Extra @{ 'If-Unmodified-Since-Version' = $p.Version }
-        Say "Filed $($p.Key)"
+    Batch-Write $lib 'items' $plan { param($p) "Filed $($p.key)" }
+}
+
+# Takes items out of one collection. They stay in the library and in their other collections.
+function Cmd-Unfile {
+    $a = Parse-Args $Rest
+    if (-not $a.Opts['--collection'] -or $a.Words.Count -eq 0) { Die 'Usage: unfile ITEMKEY [ITEMKEY ...] --collection KEY-or-name [--yes]' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $coll = [string](Resolve-Collection $cols $a.Opts['--collection']).key
+    $names = Collection-Names $cols
+    Say "Collection $coll : $($names[$coll])"
+    $items = Fetch-Items $lib $a.Unique
+    $plan = @()
+    foreach ($k in $a.Unique) {
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
+        if ($d.parentItem) { Say "SKIP $k : a note or attachment, not a top-level item (unfile its parent item instead)"; continue }
+        $current = @(@($d.collections) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        if (-not ($current -ccontains $coll)) { Say "NOT THERE $k : $($d.title)"; continue }
+        $remaining = @($current | Where-Object { $_ -cne $coll })
+        $label = Collection-Label $names $remaining
+        if (-not $label) { $label = '(no collection: it stays in the library, under Unfiled Items)' }
+        Say "PLAN $k : $($d.title)"
+        Say "     stays in: $label"
+        $plan += [ordered]@{ key = $k; version = [long]$items[$k].version; collections = [string[]]$remaining }
     }
+    if ($plan.Count -eq 0) { return }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to take these items out of the collection.' }
+        return
+    }
+    Assert-Write
+    Batch-Write $lib 'items' $plan { param($p) "Unfiled $($p.key)" }
+}
+
+# Moves items from one collection to another (their other collections stay).
+function Cmd-Move {
+    $a = Parse-Args $Rest
+    if (-not $a.Opts['--from'] -or -not $a.Opts['--to'] -or $a.Words.Count -eq 0) { Die 'Usage: move ITEMKEY [ITEMKEY ...] --from KEY-or-name --to KEY-or-name [--yes]' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $names = Collection-Names $cols
+    $from = [string](Resolve-Collection $cols $a.Opts['--from']).key
+    $to = [string](Resolve-Collection $cols $a.Opts['--to']).key
+    if ($from -ceq $to) { Die '--from and --to are the same collection.' }
+    Say "From $from : $($names[$from])   To $to : $($names[$to])"
+    $items = Fetch-Items $lib $a.Unique
+    $plan = @()
+    foreach ($k in $a.Unique) {
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
+        if ($d.parentItem) { Say "SKIP $k : a note or attachment, not a top-level item (move its parent item instead)"; continue }
+        $current = @(@($d.collections) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        if (-not ($current -ccontains $from)) { Say "NOT IN $($names[$from]) $k : $($d.title)  (to add it: file $k --collection $to)"; continue }
+        $after = @($current | Where-Object { $_ -cne $from })
+        if (-not ($after -ccontains $to)) { $after += $to }
+        Say "PLAN $k : $($d.title)"
+        Say ("     " + (Collection-Label $names $current) + "  ->  " + (Collection-Label $names $after))
+        $plan += [ordered]@{ key = $k; version = [long]$items[$k].version; collections = [string[]]$after }
+    }
+    if ($plan.Count -eq 0) { return }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to move these items.' }
+        return
+    }
+    Assert-Write
+    Batch-Write $lib 'items' $plan { param($p) "Moved $($p.key)" }
 }
 
 # Adds tags (never removes any).
@@ -616,17 +714,19 @@ function Cmd-Status {
     $status = if ($a.Words.Count -gt 0) { $a.Words[0] } else { '' }
     if (-not ($StatusTags -ccontains $status) -or $a.Words.Count -lt 2) { Die 'Usage: status read-full|abstract-only|to-pull ITEMKEY [ITEMKEY ...] [--yes]' }
     $lib = Get-Library
+    $unique = (Parse-Args @($a.Words[1..($a.Words.Count - 1)])).Unique
+    $items = Fetch-Items $lib $unique
     $plan = @()
-    foreach ($k in $a.Words[1..($a.Words.Count - 1)]) {
-        $r = Invoke-Zotero GET "/$lib/items/$k"
-        $d = $r.Data.data
+    foreach ($k in $unique) {
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
         $tags = @(@($d.tags) | Where-Object { $null -ne $_ })
         $current = @($tags | ForEach-Object { [string]$_.tag } | Where-Object { $StatusTags -ccontains $_ })
         if ($current.Count -eq 1 -and $current[0] -ceq $status) { Say "ALREADY $status $k : $($d.title)"; continue }
         Say "PLAN $k : $($d.title)"
         Say ("     status: " + $(if ($current.Count) { $current -join ', ' } else { '(none)' }) + " -> $status")
         $others = (Copy-Tags @($tags | Where-Object { -not ($StatusTags -ccontains [string]$_.tag) }))
-        $plan += [pscustomobject]@{ Key = $k; Version = [string]$r.Data.version; Tags = @($others + @(@{ tag = $status })) }
+        $plan += [ordered]@{ key = $k; version = [long]$items[$k].version; tags = @($others + @(@{ tag = $status })) }
     }
     if ($plan.Count -eq 0) { return }
     if (-not $a.Yes) {
@@ -635,13 +735,103 @@ function Cmd-Status {
         return
     }
     Assert-Write
-    foreach ($p in $plan) {
-        $null = Invoke-Zotero PATCH "/$lib/items/$($p.Key)" -Body @{ tags = $p.Tags } -Extra @{ 'If-Unmodified-Since-Version' = $p.Version }
-        Say "Set $($p.Key) to $status"
+    Batch-Write $lib 'items' $plan { param($p) "Set $($p.key) to $status" }
+}
+
+function Collection-Place([hashtable]$Names, $ParentKey) { if ($ParentKey) { return "inside $($Names[[string]$ParentKey])" } else { return 'top level' } }
+function Sibling-Clash($Cols, [string]$Self, $ParentKey, [string]$Name) {
+    foreach ($c in $Cols) {
+        $pc = if ($c.data.parentCollection) { [string]$c.data.parentCollection } else { $false }
+        $same = if ($ParentKey) { $pc -is [string] -and $pc -ceq [string]$ParentKey } else { $pc -is [bool] }
+        if ([string]$c.key -cne $Self -and $same -and ([string]$c.data.name).ToLowerInvariant() -ceq $Name.ToLowerInvariant()) { return $c }
+    }
+    return $null
+}
+
+# Renames a collection.
+function Cmd-RenameCollection {
+    $a = Parse-Args $Rest
+    $name = if ($a.Words.Count -gt 1) { (@($a.Words[1..($a.Words.Count - 1)]) -join ' ').Trim() } else { '' }
+    if ($a.Words.Count -lt 2 -or -not $name) { Die 'Usage: rename-collection KEY-or-name NEW NAME [--yes]' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $c = Resolve-Collection $cols $a.Words[0]
+    if ([string]$c.data.name -ceq $name) { Say "ALREADY named `"$name`": $($c.key)"; return }
+    $pk = if ($c.data.parentCollection) { [string]$c.data.parentCollection } else { $false }
+    $clash = Sibling-Clash $cols ([string]$c.key) $pk $name
+    if ($clash) { Die "A collection named `"$($clash.data.name)`" already exists there ($($clash.key))." }
+    Say "PLAN rename $($c.key) : $($c.data.name) -> $name"
+    if (-not $a.Yes) { if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to rename it.' }; return }
+    Assert-Write
+    Batch-Write $lib 'collections' @([ordered]@{ key = [string]$c.key; version = [long]$c.version; name = $name }) { param($p) "Renamed $($p.key)" }
+}
+
+# Moves a collection inside another one, or to the top level (with everything in it).
+function Cmd-MoveCollection {
+    $a = Parse-Args $Rest
+    $top = $a.Flags.ContainsKey('--top')
+    if ($a.Words.Count -eq 0 -or $top -eq [bool]$a.Opts['--parent']) { Die 'Usage: move-collection KEY-or-name --parent KEY-or-name | --top [--yes]' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $names = Collection-Names $cols
+    $c = Resolve-Collection $cols ($a.Words -join ' ')
+    $target = if ($top) { $false } else { [string](Resolve-Collection $cols $a.Opts['--parent']).key }
+    if ($target) {
+        $byKey = @{}; foreach ($x in $cols) { $byKey[[string]$x.key] = $x }
+        $p = $target; $steps = 0
+        while ($p -and $steps -lt 1000) {
+            $steps++
+            if ($p -ceq [string]$c.key) { Die 'A collection cannot go inside itself or one of its own sub-collections.' }
+            $p = if ($byKey.ContainsKey($p) -and $byKey[$p].data.parentCollection) { [string]$byKey[$p].data.parentCollection } else { $null }
+        }
+    }
+    $current = if ($c.data.parentCollection) { [string]$c.data.parentCollection } else { $false }
+    $same = if ($target) { $current -is [string] -and $current -ceq $target } else { $current -is [bool] }
+    if ($same) { Say "ALREADY there: $($c.key) : $($c.data.name) ($(Collection-Place $names $target))"; return }
+    $clash = Sibling-Clash $cols ([string]$c.key) $target ([string]$c.data.name)
+    if ($clash) { Die "A collection named `"$($clash.data.name)`" already exists there ($($clash.key))." }
+    Say "PLAN move collection $($c.key) : $($c.data.name)  ($(Collection-Place $names $current) -> $(Collection-Place $names $target))"
+    if (-not $a.Yes) { if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to move it.' }; return }
+    Assert-Write
+    Batch-Write $lib 'collections' @([ordered]@{ key = [string]$c.key; version = [long]$c.version; parentCollection = $target }) { param($p) "Moved collection $($p.key)" }
+}
+
+# Full details of items, with their abstracts (for sorting and screening).
+function Cmd-Details {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0 -and -not $a.Opts['--collection']) { Die 'Usage: details ITEMKEY [ITEMKEY ...] | --collection KEY-or-name' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $names = Collection-Names $cols
+    $keys = New-Object Collections.Generic.List[string]
+    foreach ($k in $a.Unique) { $keys.Add($k) }
+    if ($a.Opts['--collection']) {
+        $coll = [string](Resolve-Collection $cols $a.Opts['--collection']).key
+        foreach ($it in (Sorted-Items (Sync-Cache $lib))) {
+            if ($it.itemType -cne 'note' -and $it.itemType -cne 'attachment' -and (@($it.collections) -ccontains $coll) -and -not $keys.Contains([string]$it.key)) { $keys.Add([string]$it.key) }
+        }
+    }
+    $items = Fetch-Items $lib $keys.ToArray()
+    for ($n = 0; $n -lt $keys.Count; $n++) {
+        $k = $keys[$n]
+        if ($n) { Say '' }
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
+        $cr = @(@($d.creators) | Where-Object { $null -ne $_ } | ForEach-Object { if ($_.lastName) { [string]$_.lastName } else { [string]$_.name } })
+        $who = if ($cr.Count -eq 0) { '(no author)' } elseif ($cr.Count -gt 3) { ($cr[0..2] -join ', ') + ' et al.' } else { $cr -join ', ' }
+        $year = if ([string]$d.date -match '\d{4}') { $Matches[0] } else { '' }
+        $pub = @($d.publicationTitle, $d.bookTitle, $d.proceedingsTitle, $d.repository, $d.publisher) | Where-Object { $_ } | Select-Object -First 1
+        $tags = @(@($d.tags) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_.tag })
+        Say "$k  $who ($year)  $($d.title)"
+        Say ("     Type: $($d.itemType)" + $(if ($pub) { "   In: $pub" } else { '' }) + $(if ($d.DOI) { "   DOI: $($d.DOI)" } else { '' }))
+        $cl = Collection-Label $names @(@($d.collections) | Where-Object { $_ })
+        Say ("     Collections: " + $(if ($cl) { $cl } else { '(none)' }) + "   Tags: " + $(if ($tags.Count) { $tags -join ', ' } else { '(none)' }))
+        $abs = ([string]$d.abstractNote -replace '\s+', ' ').Trim()
+        Say ("     Abstract: " + $(if ($abs) { $abs } else { '(no abstract in Zotero)' }))
     }
 }
 
-# Creates a collection (there is no command to delete or rename one).
+# Creates a collection (there is no command to delete one).
 function Cmd-NewCollection {
     $a = Parse-Args $Rest
     $name = ($a.Words -join ' ').Trim()
@@ -660,7 +850,7 @@ function Cmd-NewCollection {
     if (-not $a.Yes) { if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to create it.' }; return }
     Assert-Write
     $pk = if ($parent) { [string]$parent.key } else { $false }
-    $r = Invoke-Zotero POST "/$lib/collections" -Body @(@{ name = $name; parentCollection = $pk })
+    $r = Invoke-Zotero POST "/$lib/collections" -Body @(@{ name = $name; parentCollection = $pk }) -Create
     $made = $null
     if ($r.Data -and $r.Data.successful) { $made = $r.Data.successful.'0' }
     if (-not $made) { Die 'Zotero did not create the collection.' }
@@ -1053,6 +1243,8 @@ Your library (read only):
   list [--collection C] [--tag NAME]
                               list items
   has DOI-or-title [...]      say which papers are already in the library
+  details ITEMKEY [...] | --collection C
+                              full details of items, with their abstracts
   pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage
   missing-pdfs [--collection C] [--style apa]
                               items without a PDF: full reference and a link to download it
@@ -1073,12 +1265,19 @@ Changing your library (preview first; writes only with --yes):
   file ITEMKEY [ITEMKEY ...] --collection C [--yes]
                               put items already in the library into a collection
                               (keeps their other collections; makes no copies)
+  unfile ITEMKEY [ITEMKEY ...] --collection C [--yes]
+                              take items out of a collection (they stay in the library)
+  move ITEMKEY [ITEMKEY ...] --from C --to C [--yes]
+                              move items from one collection to another
   tag ITEMKEY tag [tag ...] [--yes]
                               add tags (adds only; never removes)
   status read-full|abstract-only|to-pull ITEMKEY [...] [--yes]
                               set the reading status (replaces the other two status tags)
   new-collection NAME [--parent C] [--yes]
                               create a collection
+  rename-collection C NEW NAME [--yes]
+  move-collection C --parent C | --top [--yes]
+                              rename a collection, or move it inside another or to the top
 There is no delete command.
 '@ -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Say $_ }
 }
@@ -1092,6 +1291,11 @@ switch ($Command) {
     'has'            { Cmd-Has }
     'add-doi'        { Cmd-AddDoi }
     'file'           { Cmd-File }
+    'unfile'         { Cmd-Unfile }
+    'move'           { Cmd-Move }
+    'rename-collection' { Cmd-RenameCollection }
+    'move-collection'   { Cmd-MoveCollection }
+    'details'        { Cmd-Details }
     'tag'            { Cmd-Tag }
     'status'         { Cmd-Status }
     'new-collection' { Cmd-NewCollection }

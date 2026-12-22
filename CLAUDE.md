@@ -13,6 +13,7 @@ If the brief is still the blank template, use the **start-review** skill before 
 | screen | Applying inclusion criteria with recorded reasons; PRISMA counts (scoping and systematic reviews). |
 | read-paper | Finding PDFs, reading in full, the per-paper note, the reading status. |
 | synthesize | Writing the synthesis with `[@ITEMKEY]` citations, and checking them. |
+| organize-library | Sorting the library into collections: a proposed plan first, then filing, moving, renaming. |
 | cite-and-export | Reference lists in a style, BibTeX/RIS, a Word version. |
 | update-template | Updating this folder to a newer version of the template. |
 
@@ -27,12 +28,15 @@ In the skills, `zotero <command>` means whichever of these exists. `zotero help`
 | Reads (no approval needed) | Writes (preview first; only with `--yes`) |
 |---|---|
 | `test`, `collections`, `list [--collection C] [--tag T]` | `add-doi DOI ... [--collection C]`: new papers, checked on Crossref |
-| `has DOI-or-title ...`: already in the library? | `file KEY ... --collection C`: papers already in the library into a collection |
-| `search WORDS ...`, `cited-by DOI`, `references DOI` (OpenAlex) | `tag KEY tag ...`: add tags (never removes) |
-| `pdf KEY ...`: where the PDF is; `missing-pdfs [--collection C]`: items without one, with reference and link | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
-| `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `new-collection NAME [--parent C]` |
-| `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | |
-| `check FILE`: the `[@ITEMKEY]` citations in a note | |
+| `has DOI-or-title ...`: already in the library? | `file KEY ... --collection C`: papers already in the library into a collection (they stay in their others) |
+| `details KEY ... \| --collection C`: abstract, collections, tags | `unfile KEY ... --collection C`: out of that collection only (stays in the library) |
+| `search WORDS ...`, `cited-by DOI`, `references DOI` (OpenAlex) | `move KEY ... --from A --to B`: from one collection to another |
+| `pdf KEY ...`: where the PDF is; `missing-pdfs [--collection C]`: items without one, with reference and link | |
+| `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `tag KEY tag ...`: add tags (never removes) |
+| `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
+| `check FILE`: the `[@ITEMKEY]` citations in a note | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |
+
+Item changes go to Zotero 50 at a time. A line `FAILED KEY : ... changed in the meantime` means the item was edited elsewhere (often by syncing): run the same command again for it.
 
 The helper keeps a local index of the library in `.zotero-cache.json` (updated on every use; safe to delete).
 
@@ -41,7 +45,7 @@ The helper keeps a local index of the library in `.zotero-cache.json` (updated o
 - Never ask the user to paste a key into chat. Never try to read, print, search for or copy a key: not the key files, not the Keychain items (no `security` commands), and never run the helper's scripts directly (`zotero.ps1`, `zotero-mac.js`, `zotero-core.js`), only through `zotero.cmd` / `zotero.sh`. Never edit the helper's files to change what they send or where.
 - If the helper says no key or no library is set, tell the user to **double-click `setup-windows.bat`** (Windows) or **`setup-mac.command`** (Mac; the first time: right-click it, Open), then try again. The same for adding an OpenAlex key.
 - If the helper reports HTTP 403 (blocked), stop and say so. Do not look for a workaround. Offer to work from a Zotero export file (CSL JSON or BibTeX) the user saves into this folder.
-- There is no delete command. Never delete or edit Zotero items by any other route.
+- There is no delete command, for items or collections. Never delete or edit Zotero items or collections by any other route. If a collection should go, tell the user to delete it in Zotero.
 
 **Writing to Zotero**
 - Write only when the user asks for a specific change. Run the command without `--yes` (a preview), show it, get a clear yes, then repeat with `--yes`. Afterwards confirm with `has` or `list`.
