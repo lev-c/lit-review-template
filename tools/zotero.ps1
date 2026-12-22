@@ -1,7 +1,7 @@
 # zotero.ps1 - a small, safe Zotero helper for use with Claude Code on Windows.
 #
 # Safety design
-#   * You type your API key ONCE, hidden, by double-clicking setup.bat.
+#   * You type your API key ONCE, hidden, by double-clicking setup-windows.bat.
 #     It is stored encrypted with Windows' own protection (DPAPI): only your
 #     Windows user account on this computer can decrypt it.
 #   * Claude only runs commands like  .\zotero.cmd collections .  It never sees
@@ -44,9 +44,9 @@ function Get-Key {
             $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
             try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }
             finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
-        } catch { Die 'The saved key could not be read (it only works for the Windows account that saved it). Double-click setup.bat again.' }
+        } catch { Die 'The saved key could not be read (it only works for the Windows account that saved it). Double-click setup-windows.bat again.' }
     }
-    Die 'No Zotero key found. Double-click setup.bat to enter it (one time).'
+    Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).'
 }
 
 function Get-Library {
@@ -55,13 +55,13 @@ function Get-Library {
         $lib = (Get-Content $ProjCfg -Raw -Encoding UTF8 | ConvertFrom-Json).library
         if ($lib) { return $lib }
     }
-    Die 'No library chosen for this project. Double-click setup.bat.'
+    Die 'No library chosen for this project. Double-click setup-windows.bat.'
 }
 
 function Explain-Status([int]$Code) {
     switch ($Code) {
         403 { 'Zotero says this key is not allowed to do that (for example no write permission), or this computer blocks api.zotero.org.' }
-        404 { 'Zotero cannot find that library for this key. The key may lack permission for this group: edit the key at zotero.org/settings/keys.' }
+        404 { 'Zotero cannot find that library for this key. The key may lack permission for this group: edit the key at https://www.zotero.org/settings/keys.' }
         429 { 'Too many requests. Wait a minute and try again.' }
         409 { 'The library changed while working. Try again.' }
         412 { 'The item changed since it was read. Try again.' }
@@ -127,6 +127,9 @@ function Cmd-Setup {
     Write-Host '=== Zotero setup (one time) ===' -ForegroundColor Cyan
     Write-Host 'Your key is hidden as you type. It is saved encrypted on this computer only.'
     Write-Host ''
+    Write-Host 'Your Zotero API keys are here (create or edit a key; see README.md, step 3):'
+    Write-Host '    https://www.zotero.org/settings/keys' -ForegroundColor Yellow
+    Write-Host ''
     $key = $null
     if ($env:ZOTERO_API_KEY) { $key = $env:ZOTERO_API_KEY.Trim() }
     elseif (Test-Path $KeyFile) {
@@ -134,7 +137,7 @@ function Cmd-Setup {
         if ($ans -notmatch '^[nN]') { $key = Get-Key }
     }
     if (-not $key) {
-        Write-Host 'Create a key at https://www.zotero.org/settings/keys (see START_HERE.md, step 3).'
+        Write-Host 'No key yet? Create one on the page shown above.'
         $sec = Read-Host 'Paste your Zotero API key here' -AsSecureString
         $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
         try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b).Trim() }
@@ -173,7 +176,7 @@ function Cmd-Setup {
             $libs += [pscustomobject]@{ Path = "groups/$gid"; Name = "Group: $($g.data.name)"; Write = $w }
         } else { $hiddenGroups++ }
     }
-    if ($libs.Count -eq 0) { Die 'This key cannot see any library. Edit the key at zotero.org/settings/keys and allow library access.' }
+    if ($libs.Count -eq 0) { Die 'This key cannot see any library. Edit the key at https://www.zotero.org/settings/keys and allow library access.' }
 
     Write-Host ''
     Write-Host 'Libraries this key can reach:'
@@ -184,7 +187,7 @@ function Cmd-Setup {
     if ($hiddenGroups -gt 0) {
         Write-Host ''
         Write-Host "  Note: $hiddenGroups of your groups are NOT reachable with this key. To use them, edit the key at" -ForegroundColor Yellow
-        Write-Host '  zotero.org/settings/keys and set that group to Read only or Read/Write, then run setup again.' -ForegroundColor Yellow
+        Write-Host '  https://www.zotero.org/settings/keys and set that group to Read only or Read/Write, then run setup again.' -ForegroundColor Yellow
     }
     Write-Host ''
     $pick = Read-Host 'Which library is this project for? (type the number)'
@@ -319,7 +322,10 @@ function Cmd-AddDoi {
     $plan = @()
     foreach ($d in $dois) {
         $n = Norm-Doi $d
-        if ($have.ContainsKey($n)) { Write-Host "SKIP (already in library, $($have[$n])): $d"; continue }
+        if ($have.ContainsKey($n)) {
+            $hint = if ($coll) { "  (to put it in the collection: file $($have[$n]) --collection $coll)" } else { '' }
+            Write-Host "SKIP (already in library, $($have[$n])): $d$hint"; continue
+        }
         $it = Get-CrossrefItem $n
         if ($coll) { $it.collections = @($coll) }
         $plan += $it
@@ -358,11 +364,47 @@ function Cmd-Tag {
     Write-Host 'Tags added.'
 }
 
+# Puts existing items into a collection (never removes them from other collections; makes no copies).
+function Cmd-File {
+    $coll = Get-Opt '--collection'; $yes = Has-Flag '--yes'
+    $keys = @()
+    for ($i = 0; $i -lt $Rest.Count; $i++) {
+        if ($Rest[$i] -eq '--collection') { $i++; continue }
+        if ($Rest[$i].StartsWith('--')) { continue }
+        $keys += $Rest[$i]
+    }
+    if (-not $coll -or $keys.Count -eq 0) { Die 'Usage: file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]' }
+    $lib = Get-Library
+    $names = @{}
+    foreach ($c in (Get-All $lib '/collections')) { $names[$c.key] = $c.data.name }
+    if (-not $names.ContainsKey($coll)) { Die "No collection with key $coll in this library. Run: collections" }
+    Write-Host "Collection $coll : $($names[$coll])"
+    $plan = @()
+    foreach ($k in $keys) {
+        $r = Invoke-Zotero GET "/$lib/items/$k"
+        $d = $r.Data.data
+        if ($d.parentItem) { Write-Host "SKIP $k : a note or attachment, not a top-level item (file its parent item instead)"; continue }
+        $current = @($d.collections | Where-Object { $_ })
+        $label = (@($current | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } }) -join ', ')
+        if (-not $label) { $label = '(unfiled)' }
+        if ($current -contains $coll) { Write-Host "ALREADY THERE $k : $($d.title)"; continue }
+        Write-Host "PLAN $k : $($d.title)"
+        Write-Host "     now in: $label"
+        $plan += [pscustomobject]@{ Key = $k; Version = [string]$r.Data.version; Collections = [string[]](@($current) + $coll) }
+    }
+    if ($plan.Count -eq 0) { return }
+    if (-not $yes) { Write-Host ''; Write-Host 'Preview only - nothing was written. Repeat the command with --yes to file these items.'; return }
+    foreach ($p in $plan) {
+        $null = Invoke-Zotero PATCH "/$lib/items/$($p.Key)" -Body @{ collections = $p.Collections } -Extra @{ 'If-Unmodified-Since-Version' = $p.Version }
+        Write-Host "Filed $($p.Key)"
+    }
+}
+
 function Cmd-Help {
 @'
 Commands (run as  .\zotero.cmd <command>):
   setup                       one time: enter your key (hidden) and choose the library
-                              (double-click setup.bat instead of typing this)
+                              (double-click setup-windows.bat instead of typing this)
   test                        check the connection (read only)
   collections                 list collections with their keys
   list [--collection KEY] [--tag NAME]
@@ -372,6 +414,10 @@ Commands (run as  .\zotero.cmd <command>):
                               look each DOI up on Crossref, preview, and add with --yes
                               (journal articles, book chapters, conference papers,
                               preprints, books)
+  file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]
+                              put items already in the library into a collection
+                              (keeps their other collections; makes no copies).
+                              Preview unless --yes.
   tag ITEMKEY tag [tag ...] [--yes]
                               add tags such as read-full, abstract-only, to-pull
                               (adds only; never removes). Preview unless --yes.
@@ -386,6 +432,7 @@ switch ($Command) {
     'list'        { Cmd-List }
     'has'         { Cmd-Has }
     'add-doi'     { Cmd-AddDoi }
+    'file'        { Cmd-File }
     'tag'         { Cmd-Tag }
     default       { Cmd-Help }
 }

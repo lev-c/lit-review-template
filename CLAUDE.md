@@ -8,7 +8,11 @@ Read `notes/00_project_brief.md` for the research question, audience, scope and 
 
 ## 2. Zotero access
 
-The literature lives in the user's own Zotero library. Use the helper `zotero.cmd` in this folder (Windows). Run it from the project root as `.\zotero.cmd <command>`, or `./zotero.cmd <command>` in Git Bash.
+The literature lives in the user's own Zotero library. Use the helper for this computer, from the project root (both have the same commands and messages):
+- **Windows:** `.\zotero.cmd <command>` (PowerShell), or `./zotero.cmd <command>` in Git Bash.
+- **Mac:** `./zotero.sh <command>`.
+
+Use whichever exists in this folder (a download for one system contains only that helper).
 
 | Command | What it does |
 |---|---|
@@ -17,12 +21,15 @@ The literature lives in the user's own Zotero library. Use the helper `zotero.cm
 | `list [--collection KEY] [--tag NAME]` | List items. |
 | `has DOI [DOI ...]` | Say which DOIs are already in the library. |
 | `add-doi DOI [DOI ...] [--collection KEY] [--yes]` | Look up on Crossref and preview; adds only with `--yes`. Handles journal articles, book chapters, conference papers, preprints and books; anything else is added by hand in Zotero. |
+| `file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]` | Put items that are already in the library into a collection (keeps their other collections, makes no copies). Preview unless `--yes`. Use this, not `add-doi`, for papers already in the library (also those without a DOI); item keys come from `list` or `has`. |
 | `tag ITEMKEY tag [tag ...] [--yes]` | Add tags (never removes). Preview unless `--yes`. |
 
 **Key handling (strict)**
-- The API key is stored encrypted on the user's computer and read by the helper. You never need it.
-- Never ask the user to paste the key into chat. Never try to read, print, search for or copy the key file (`~/.zotero-claude/`).
-- If `test` says no key or no library is set, tell the user to **double-click `setup.bat`** in this folder, then try again.
+- The API key is stored on the user's computer (Windows: encrypted in `~/.zotero-claude/`; Mac: in the Keychain, item `zotero-claude`) and read by the helper. You never need it.
+- Never ask the user to paste the key into chat. Never try to read, print, search for or copy the key: not the key file, not the Keychain item
+  (no `security` commands), and never run the helper's scripts directly (`zotero.ps1`, `zotero-mac.js`), only through `zotero.cmd` / `zotero.sh`.
+- If `test` says no key or no library is set, tell the user to **double-click `setup-windows.bat`** (Windows) or **`setup-mac.command`** (Mac) in this folder, then try again.
+  On a Mac, if `setup-mac.command` will not open the first time, they right-click it and choose Open.
 - If the helper reports HTTP 403 (blocked), stop and say so. Do not look for a workaround. Offer to work from a Zotero export file (CSL JSON or BibTeX) the user saves into this folder.
 - There is no delete command. Never delete or edit existing Zotero items by any other route.
 
@@ -62,4 +69,4 @@ The literature lives in the user's own Zotero library. Use the helper `zotero.cm
 
 ## 6. First run
 
-If `notes/00_project_brief.md` is blank: run `.\zotero.cmd test`; then interview the user, a few questions at a time: research question, who will read the result, scope (what is in and out), date or quality limits for sources, which Zotero collections to use, and what the user already knows. Write the answers into the brief and confirm it with them.
+If `notes/00_project_brief.md` is blank: run `.\zotero.cmd test` (Mac: `./zotero.sh test`); then interview the user, a few questions at a time: research question, who will read the result, scope (what is in and out), date or quality limits for sources, which Zotero collections to use, and what the user already knows. Write the answers into the brief and confirm it with them.

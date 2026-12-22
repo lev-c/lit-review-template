@@ -8,6 +8,7 @@
       "Bash(./zotero.cmd has *)",
       "Bash(./zotero.cmd add-doi *)",
       "Bash(./zotero.cmd tag *)",
+      "Bash(./zotero.cmd file *)",
       "PowerShell(.\\zotero.cmd help)",
       "PowerShell(.\\zotero.cmd test)",
       "PowerShell(.\\zotero.cmd collections)",
@@ -15,18 +16,29 @@
       "PowerShell(.\\zotero.cmd has *)",
       "PowerShell(.\\zotero.cmd add-doi *)",
       "PowerShell(.\\zotero.cmd tag *)",
+      "PowerShell(.\\zotero.cmd file *)",
       "PowerShell(./zotero.cmd help)",
       "PowerShell(./zotero.cmd test)",
       "PowerShell(./zotero.cmd collections)",
       "PowerShell(./zotero.cmd list *)",
       "PowerShell(./zotero.cmd has *)",
       "PowerShell(./zotero.cmd add-doi *)",
-      "PowerShell(./zotero.cmd tag *)"
+      "PowerShell(./zotero.cmd tag *)",
+      "PowerShell(./zotero.cmd file *)",
+      "Bash(./zotero.sh help)",
+      "Bash(./zotero.sh test)",
+      "Bash(./zotero.sh collections)",
+      "Bash(./zotero.sh list *)",
+      "Bash(./zotero.sh has *)",
+      "Bash(./zotero.sh add-doi *)",
+      "Bash(./zotero.sh file *)",
+      "Bash(./zotero.sh tag *)"
     ],
     "ask": [
       "Bash(./zotero.cmd *--yes*)",
       "PowerShell(.\\zotero.cmd *--yes*)",
-      "PowerShell(./zotero.cmd *--yes*)"
+      "PowerShell(./zotero.cmd *--yes*)",
+      "Bash(./zotero.sh *--yes*)"
     ],
     "deny": [
       "Read(~/.zotero-claude/**)",
@@ -34,7 +46,12 @@
       "Bash(*zotero-claude*)",
       "PowerShell(*zotero-claude*)",
       "Bash(*zotero.ps1*)",
-      "PowerShell(*zotero.ps1*)"
+      "PowerShell(*zotero.ps1*)",
+      "Bash(*zotero-api-key*)",
+      "Bash(*find-generic-password*)",
+      "Bash(*dump-keychain*)",
+      "Bash(*osascript*)",
+      "Bash(*zotero-mac.js*)"
     ]
   }
 }
