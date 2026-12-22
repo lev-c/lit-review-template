@@ -57,7 +57,7 @@ function writeZip(file, entries) { // entries: [{ name, data, mode }]
 const all = listFiles(SRC).sort();
 for (const f of [...WINDOWS_ONLY, ...MAC_ONLY, "README.md", "CLAUDE.md", "VERSION", ".claude/settings.json", "notes/STATUS.md",
   ".claude/skills/start-review/SKILL.md", ".claude/skills/find-papers/SKILL.md", ".claude/skills/screen/SKILL.md", ".claude/skills/read-paper/SKILL.md",
-  ".claude/skills/synthesize/SKILL.md", ".claude/skills/cite-and-export/SKILL.md", ".claude/skills/update-template/SKILL.md", ".claude/skills/organize-library/SKILL.md"]) {
+  ".claude/skills/synthesize/SKILL.md", ".claude/skills/cite-and-export/SKILL.md", ".claude/skills/update-template/SKILL.md", ".claude/skills/organize-library/SKILL.md", ".claude/skills/extract-data/SKILL.md"]) {
   if (!all.includes(f)) { console.error(`Missing in the template: ${f}`); process.exit(1); }
 }
 fs.mkdirSync(OUT, { recursive: true });

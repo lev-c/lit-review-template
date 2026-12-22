@@ -8,6 +8,7 @@ description: Write the synthesis of the literature - themes, agreements, disagre
 ## Before writing
 - Read `notes/00_project_brief.md` (question, audience, format) and the paper notes in `notes/papers/`.
 - Build the synthesis from papers marked `read-full`. Papers only read as abstracts may be mentioned only as such ("according to its abstract, ..."), and only if the user agrees.
+- Scoping and systematic reviews: run `zotero extraction-table` first (see the extract-data skill). `notes/extraction.csv` is the basis for the table of included studies and for counts ("12 of the 30 studies are surveys"); count from it, not from memory. Include `notes/prisma.svg` (`zotero prisma`, see the screen skill) as the flow diagram.
 
 ## Write
 A new numbered file (`notes/03_synthesis.md`, then `04_...` for a new version; keep the old ones and record the current file in `notes/STATUS.md`).

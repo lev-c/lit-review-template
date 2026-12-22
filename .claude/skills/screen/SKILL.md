@@ -22,14 +22,25 @@ Screening decides which candidates are in the review. For a narrative review a s
 Stages: 1. title and abstract; 2. full text (only for those included at stage 1, after reading them; see the read-paper skill).
 
 ## PRISMA counts
-Keep these at the top of `notes/search_log.md`, and update them after each stage:
-- Records found, per source (from `notes/searches.md` and the search log)
-- Duplicates removed
-- Records screened (title and abstract); excluded
-- Full texts sought; not retrieved
-- Full texts assessed; excluded, with the number for each reason
-- Studies included
+Keep the numbers in a section `## PRISMA counts` in `notes/search_log.md`, in exactly this form (the helper reads it), and update it after each stage. Numbers in brackets are the parts (per source, per reason), separated by `;`:
 
-Offer to draw the PRISMA flow diagram from these numbers at the end.
+```
+## PRISMA counts
+- Records identified from databases: 1,234 (OpenAlex 1,000; Scopus 234)
+- Records identified from other sources: 6 (citation searching 6)
+- Duplicates removed: 40
+- Records screened: 1,200
+- Records excluded: 1,100
+- Reports sought for retrieval: 100
+- Reports not retrieved: 5
+- Reports assessed for eligibility: 95
+- Reports excluded: 65 (not empirical 30; wrong population 30; not in English 5)
+- Studies included in review: 30
+```
+
+- Take the database numbers from `notes/searches.md` (OpenAlex) and from the user's exports of other databases. Leave out the line for other sources if there were none.
+- Never invent or estimate a number. If one is not known yet, leave its line out; the helper lists it as missing.
+
+Then run `zotero prisma`. It draws the PRISMA 2020 flow diagram as `notes/prisma.svg` (open it in a browser, or insert it in Word with Insert, Pictures) and checks the arithmetic: each stage must follow from the one before, and the parts must add up to their total. Report every `MISSING` and `DOES NOT ADD UP` line to the user and fix the counts with them; do not adjust a number to make the sums work.
 
 Update `notes/STATUS.md` after each screening session.

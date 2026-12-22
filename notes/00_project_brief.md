@@ -15,5 +15,8 @@
 - **What I already know / key papers I already have:**
 - **Deadline or format of the final product:**
 
+## Data extraction form
+*(Scoping and systematic reviews: the facts to take from each included paper, one per line as "- Field: what to record". Claude sets this up with you; see the extract-data skill.)*
+
 ## Open questions for me
 *(Claude adds questions here instead of guessing.)*

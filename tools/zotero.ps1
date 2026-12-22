@@ -37,7 +37,7 @@ $Utf8      = New-Object Text.UTF8Encoding $false
 $StatusTags   = @('read-full', 'abstract-only', 'to-pull')
 $KeyChars     = '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ'
 $WorkFields   = 'id,doi,display_name,publication_year,authorships,primary_location,cited_by_count,open_access,type'
-$ValueOptions = @('--collection', '--tag', '--parent', '--style', '--format', '--from', '--to', '--type', '--limit', '--sort', '--min')
+$ValueOptions = @('--collection', '--tag', '--parent', '--style', '--format', '--from', '--to', '--type', '--limit', '--sort', '--min', '--since')
 $ReadOnlyNote = 'Note: this project''s Zotero key can only read, so --yes will not work. Make the change by hand in Zotero, ' +
     'or give the key write access at https://www.zotero.org/settings/keys and run setup again.'
 $OaBudget = 'OpenAlex''s free daily allowance is used up (without a key it is shared by everyone on this network). ' +
@@ -1444,6 +1444,295 @@ function Cmd-Retractions {
     else { Say "None of the $($rc.Checked.Count) checked is marked retracted." }
 }
 
+# ---------------------------------------------------------------- notes in the project (no Zotero needed)
+function Strip-Md($s) { return ([string]$s).Replace('**', '').Replace('__', '') }
+# The lines under "# title" or "## title" (any case), up to the next heading of level 1 or 2; $null if there is none.
+function Md-Section($Text, [string]$Title) {
+    $lines = ([string]$Text -replace "`r`n?", "`n") -split "`n"
+    $out = $null
+    foreach ($l in $lines) {
+        if ($l -match '^#{1,2}\s+(.*?)\s*$') {
+            if ($null -ne $out) { break }
+            if ((Strip-Md $Matches[1]).ToLowerInvariant() -ceq $Title.ToLowerInvariant()) { $out = New-Object Collections.Generic.List[string] }
+            continue
+        }
+        if ($null -ne $out) { $out.Add($l) }
+    }
+    if ($null -eq $out) { return $null }
+    return ,$out.ToArray()
+}
+# "- Name: value" -> @(name, value)
+function Bullet-Field([string]$Line) {
+    if ((Strip-Md $Line) -match '^\s*[-*+]\s+([^:]+?)\s*:\s*(.*)$') { return ,@($Matches[1].Trim(), $Matches[2].Trim()) }
+    return $null
+}
+# The cells of a Markdown table row ("\|" is a | inside a cell); $null if the line is not a row.
+function Split-Row([string]$Line) {
+    $t = $Line.Trim()
+    if (-not $t.StartsWith('|', [StringComparison]::Ordinal)) { return $null }
+    $cells = New-Object Collections.Generic.List[string]
+    $cur = New-Object Text.StringBuilder
+    for ($i = 1; $i -lt $t.Length; $i++) {
+        $ch = $t[$i]
+        if ($ch -eq [char]'\' -and $i + 1 -lt $t.Length -and $t[$i + 1] -eq [char]'|') { [void]$cur.Append('|'); $i++ }
+        elseif ($ch -eq [char]'|') { $cells.Add($cur.ToString().Trim()); [void]$cur.Clear() }
+        else { [void]$cur.Append($ch) }
+    }
+    if ($cur.ToString().Trim()) { $cells.Add($cur.ToString().Trim()) }
+    return ,$cells.ToArray()
+}
+function Csv-Cell($v) { $v = [string]$v; if ($v -match '[",\r\n]' -or $v -cne $v.Trim()) { return '"' + $v.Replace('"', '""') + '"' }; return $v }
+
+# Collects the "## Data extraction" sections of the paper notes (notes/papers/KEY.md, lines "- Field: value (p. X)") into
+# notes/extraction.csv, one row per paper, with the columns of the brief's "## Data extraction form".
+function Cmd-ExtractionTable {
+    $form = New-Object Collections.Generic.List[string]; $formIndex = @{}
+    $briefSec = Md-Section (Read-TextFile (In-Project 'notes/00_project_brief.md')) 'Data extraction form'
+    foreach ($l in @($briefSec | Where-Object { $null -ne $_ })) {
+        if (-not ((Strip-Md $l) -match '^\s*[-*+]\s+([^:]+?)\s*(:.*)?$')) { continue }
+        $name = $Matches[1].Trim()
+        if (-not $name) { continue }
+        $low = $name.ToLowerInvariant()
+        if (-not $formIndex.ContainsKey($low)) { $formIndex[$low] = $form.Count; $form.Add($name) }
+    }
+    $dir = In-Project 'notes/papers'
+    $names = if (Test-Path -LiteralPath $dir) { Sort-Ordinal @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -match '\.md$' } | ForEach-Object { $_.Name }) } else { @() }
+    $papers = New-Object Collections.ArrayList
+    $extras = New-Object Collections.Generic.List[string]; $extraIndex = @{}; $extraFirst = @{}
+    foreach ($n in $names) {
+        $text = Read-TextFile (In-Project "notes/papers/$n")
+        $sec = Md-Section $text 'Data extraction'
+        if ($null -eq $sec) { continue }
+        $values = @{}; $last = $null; $key = $n -replace '(?i)\.md$', ''
+        $title = ''
+        foreach ($tl in (([string]$text -replace "`r`n?", "`n") -split "`n")) { if ($tl -match '^#\s') { $title = $tl -replace '^#\s+', ''; break } }
+        foreach ($l in $sec) {
+            $b = Bullet-Field $l
+            if ($b) {
+                $last = $b[0].ToLowerInvariant()
+                $values[$last] = if ($values.ContainsKey($last) -and $values[$last]) { $values[$last] + '; ' + $b[1] } else { $b[1] }
+                if (-not $formIndex.ContainsKey($last) -and -not $extraIndex.ContainsKey($last)) { $extraIndex[$last] = $extras.Count; $extras.Add($b[0]); $extraFirst[$last] = $key }
+            } elseif ($last -and $l -match '^\s+\S') {
+                $values[$last] = ($values[$last] + ' ' + (Strip-Md $l).Trim()).Trim()
+            }
+        }
+        [void]$papers.Add([pscustomobject]@{ Key = $key; Title = (Strip-Md $title).Trim(); Values = $values })
+    }
+    if ($papers.Count -eq 0) { Die 'No paper notes with a "## Data extraction" section in notes/papers/. See the extract-data skill.' }
+    $cols = @($form) + @($extras)
+    $lows = @($cols | ForEach-Object { $_.ToLowerInvariant() })
+    $lines = New-Object Collections.Generic.List[string]
+    $lines.Add((@(@('Item key', 'Study') + $cols | ForEach-Object { Csv-Cell $_ }) -join ','))
+    foreach ($p in $papers) {
+        $cells = @($p.Key, $p.Title) + @($lows | ForEach-Object { if ($p.Values.ContainsKey($_)) { [string]$p.Values[$_] } else { '' } })
+        $lines.Add((@($cells | ForEach-Object { Csv-Cell $_ }) -join ','))
+    }
+    Write-TextFile (In-Project 'notes/extraction.csv') ([string][char]0xFEFF + ($lines -join "`r`n") + "`r`n")
+    $msg = "Wrote notes/extraction.csv: $($papers.Count) " + $(if ($papers.Count -eq 1) { 'study, ' } else { 'studies, ' }) + "$($cols.Count) fields"
+    if ($form.Count) { $msg += " ($($form.Count) from the form in the brief" + $(if ($extras.Count) { ", $($extras.Count) not in it" } else { '' }) + ').' }
+    else { $msg += ' (in the order found: the brief has no "## Data extraction form" section).' }
+    Say $msg
+    $check = @(if ($form.Count) { $form } else { $extras })
+    $gaps = @()
+    foreach ($p in $papers) {
+        $miss = @($check | Where-Object { $low = $_.ToLowerInvariant(); -not $p.Values.ContainsKey($low) -or -not $p.Values[$low] })
+        if ($miss.Count) { $gaps += ("$($p.Key): " + ($miss -join ', ')) }
+    }
+    if ($gaps.Count) { Say ('Missing (no line, or no value; write NR when a paper does not report it): ' + ($gaps -join '; ')) }
+    if ($form.Count -and $extras.Count) { Say ('Not in the brief''s form (extra columns): ' + (@($extras | ForEach-Object { "$_ ($($extraFirst[$_.ToLowerInvariant()]))" }) -join ', ')) }
+}
+
+# Runs the recorded searches (notes/searches.md) again, for works published since each was last run.
+function Cmd-WhatsNew {
+    $a = Parse-Args $Rest
+    $limit = Get-Limit $a 10 50
+    $since = $null
+    if ($a.Opts.ContainsKey('--since')) {
+        $since = [string]$a.Opts['--since']
+        if ($since -notmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') { Die '--since must be a date, like 2026-01-31.' }
+    }
+    $specs = New-Object Collections.ArrayList
+    $byKey = New-Object 'Collections.Generic.Dictionary[string,object]'
+    $text = Read-TextFile (In-Project $SearchLog)
+    foreach ($line in (([string]$text -replace "`r`n?", "`n") -split "`n")) {
+        $c = Split-Row $line
+        if ($null -eq $c -or $c.Count -lt 4 -or $c[0] -notmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}') { continue }
+        if (-not ($c[1] -cmatch '^OpenAlex (search|cited-by)(, new since [0-9]{4}-[0-9]{2}-[0-9]{2})?$')) { continue }
+        $kind = $Matches[1]
+        $key = $kind + [char]1 + $c[2] + [char]1 + $c[3]
+        $day = $c[0].Substring(0, 10)
+        if (-not $byKey.ContainsKey($key)) {
+            $sp = [pscustomobject]@{ Kind = $kind; Query = $c[2]; Filters = $c[3]; Last = $day; Order = $specs.Count }
+            $byKey[$key] = $sp; [void]$specs.Add($sp)
+        } elseif ([string]::CompareOrdinal($day, $byKey[$key].Last) -gt 0) { $byKey[$key].Last = $day }
+    }
+    if ($specs.Count -eq 0) { Die "No searches recorded yet in $SearchLog. Run a search (or cited-by) first; this command then runs it again for newer works." }
+    $run = @($specs)
+    if ($specs.Count -gt 25) {
+        $sk = [string[]]@($specs | ForEach-Object { $_.Last + [char]1 + (999999 - $_.Order).ToString('D6') })
+        $arr = [object[]]@($specs)
+        [Array]::Sort([Array]$sk, [Array]$arr, [Collections.IComparer][StringComparer]::Ordinal)
+        [Array]::Reverse($arr)
+        $top = [object[]]@($arr | Select-Object -First 25)
+        $sk2 = [string[]]@($top | ForEach-Object { ([int]$_.Order).ToString('D6') })
+        [Array]::Sort([Array]$sk2, [Array]$top, [Collections.IComparer][StringComparer]::Ordinal)
+        $run = @($top)
+    }
+    $dois = Library-DoisIfAvailable
+    $which = if ($run.Count -lt $specs.Count) { "the $($run.Count) most recent" } else { 'each' }
+    $sinceText = if ($since) { $since } else { 'its last run' }
+    Say "$($specs.Count) searches recorded in ${SearchLog}; running $which again for works published since $sinceText."
+    foreach ($sp in $run) {
+        $from = if ($since) { $since } else { $sp.Last }
+        Say ''
+        if ($sp.Kind -ceq 'search') {
+            $fl = New-Object 'Collections.Generic.Dictionary[string,string]'
+            foreach ($p in ($sp.Filters -split ';')) { $p = $p.Trim(); $i = $p.IndexOf(' '); if ($i -gt 0) { $fl[$p.Substring(0, $i)] = $p.Substring($i + 1) } }
+            $label = "search $($sp.Query)" + $(if ($sp.Filters) { "  [$($sp.Filters)]" } else { '' })
+            $fromDate = if ($fl.ContainsKey('from') -and [string]::CompareOrdinal($fl['from'] + '-01-01', $from) -gt 0) { $fl['from'] + '-01-01' } else { $from }
+            if ($fl.ContainsKey('to') -and [string]::CompareOrdinal($fl['to'] + '-12-31', $fromDate) -lt 0) { Say "${label}: SKIPPED (it covers works up to $($fl['to']) only)."; continue }
+            $filters = @("from_publication_date:$fromDate")
+            if ($fl.ContainsKey('to')) { $filters += "to_publication_date:$($fl['to'])-12-31" }
+            if ($fl.ContainsKey('type')) { $filters += 'type:' + (Enc $fl['type']) }
+            $sort = ''
+            if ($fl.ContainsKey('sort') -and $fl['sort'] -ceq 'cited') { $sort = 'cited_by_count:desc' } elseif ($fl.ContainsKey('sort') -and $fl['sort'] -ceq 'newest') { $sort = 'publication_date:desc' }
+            $r = Invoke-OpenAlex ('/works?search=' + (Enc $sp.Query) + "&per_page=$limit&select=$WorkFields&filter=" + ($filters -join ',') + $(if ($sort) { "&sort=$sort" } else { '' }))
+            $from = $fromDate
+        } else {
+            $label = "cited-by $($sp.Query)"
+            $doi = if ($sp.Query -cmatch '^doi:(\S+)') { $Matches[1] } else { '' }
+            $w = if ($doi) { Invoke-OpenAlex ('/works/doi:' + (Enc $doi) + '?select=id,display_name') -Allow404 } else { $null }
+            if (-not $w) { Say "${label}: SKIPPED (OpenAlex no longer finds this DOI)."; continue }
+            $r = Invoke-OpenAlex ('/works?filter=cites:' + (Short-Id $w.Data.id) + ",from_publication_date:$from&sort=publication_date:desc&per_page=$limit&select=$WorkFields")
+        }
+        $results = @(@($r.Data.results) | Where-Object { $null -ne $_ })
+        $count = 0; [void][int]::TryParse([string]$r.Data.meta.count, [ref]$count)
+        $more = if ($results.Count -lt $count) { ", showing $($results.Count)" } else { '' }
+        $what = if ($count) { "$count published since $from$more" } else { "nothing published since $from" }
+        Say "${label}: last run $($sp.Last); $what."
+        for ($i = 0; $i -lt $results.Count; $i++) { Say (Format-Work $results[$i] ($i + 1) $dois) }
+        Log-Search @("OpenAlex $($sp.Kind), new since $from", $sp.Query, $sp.Filters, $count, $results.Count)
+    }
+}
+
+# The PRISMA 2020 flow diagram (notes/prisma.svg), from the "## PRISMA counts" section of notes/search_log.md.
+$PrismaItems = @(@('identified', 'Records identified from databases'), @('other', 'Records identified from other sources'), @('duplicates', 'Duplicates removed'),
+    @('screened', 'Records screened'), @('excluded1', 'Records excluded'), @('sought', 'Reports sought for retrieval'), @('notRetrieved', 'Reports not retrieved'),
+    @('assessed', 'Reports assessed for eligibility'), @('excluded2', 'Reports excluded'), @('included', 'Studies included in review'))
+function Xml-Esc($s) { return ([string]$s).Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;') }
+function Wrap-Text([string]$s, [int]$Width) {
+    # "(n = 12)" is kept on one line.
+    $words = (($s -replace '\s+', ' ').Trim()).Replace('(n = ', '(n' + [char]1 + '=' + [char]1) -split ' '
+    $lines = New-Object Collections.Generic.List[string]; $cur = ''
+    foreach ($wd in $words) {
+        if (-not $cur) { $cur = $wd } elseif (("$cur $wd").Length -le $Width) { $cur = "$cur $wd" } else { $lines.Add($cur); $cur = $wd }
+    }
+    $lines.Add($cur)
+    return ,@($lines | ForEach-Object { $_.Replace([string][char]1, ' ') })
+}
+function Svg-Box([int]$X, [int]$Top, [int]$Wd, [int]$Ht, $Lines) {
+    $o = @('<rect x="' + $X + '" y="' + $Top + '" width="' + $Wd + '" height="' + $Ht + '" fill="#ffffff" stroke="#000000"/>')
+    for ($i = 0; $i -lt $Lines.Count; $i++) { $o += ('<text x="' + ($X + 10) + '" y="' + ($Top + 12 + 13 + $i * 18) + '">' + (Xml-Esc $Lines[$i]) + '</text>') }
+    return ,$o
+}
+function Svg-Arrow([int]$X1, [int]$Y1, [int]$X2, [int]$Y2) {
+    return ('<line x1="' + $X1 + '" y1="' + $Y1 + '" x2="' + $X2 + '" y2="' + $Y2 + '" stroke="#000000" marker-end="url(#arrow)"/>')
+}
+function Prisma-Svg($Rows) {
+    $lx = 50; $lwd = 400; $rx = 500; $rwd = 290; $lineH = 18; $pad = 12; $gap = 36; $y = 20; $prev = -1
+    $body = New-Object Collections.Generic.List[string]
+    $stages = New-Object Collections.ArrayList
+    foreach ($row in $Rows) {
+        $left = @(); foreach ($l in $row.Left) { $left += (Wrap-Text $l 52) }
+        $right = @(); foreach ($l in @($row.Right | Where-Object { $null -ne $_ })) { $right += (Wrap-Text $l 36) }
+        $boxH = [Math]::Max($pad * 2 + [Math]::Max($left.Count, $right.Count) * $lineH, 72)   # 72: room for a stage's name
+        if ($prev -ge 0) { $body.Add((Svg-Arrow ($lx + $lwd / 2) $prev ($lx + $lwd / 2) $y)) }
+        foreach ($s in (Svg-Box $lx $y $lwd $boxH $left)) { $body.Add($s) }
+        if ($null -ne $row.Right) {
+            foreach ($s in (Svg-Box $rx $y $rwd $boxH $right)) { $body.Add($s) }
+            $body.Add((Svg-Arrow ($lx + $lwd) ($y + $boxH / 2) $rx ($y + $boxH / 2)))
+        }
+        $st = if ($stages.Count) { $stages[$stages.Count - 1] } else { $null }
+        if ($st -and $st.Name -ceq $row.Stage) { $st.Bottom = $y + $boxH } else { [void]$stages.Add([pscustomobject]@{ Name = $row.Stage; Top = $y; Bottom = $y + $boxH }) }
+        $prev = $y + $boxH
+        $y += $boxH + $gap
+    }
+    $total = $y - $gap + 20
+    $out = New-Object Collections.Generic.List[string]
+    $out.Add('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="' + $total + '" viewBox="0 0 800 ' + $total + '" font-family="Arial, Helvetica, sans-serif" font-size="13">')
+    $out.Add('<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker></defs>')
+    $out.Add('<rect width="800" height="' + $total + '" fill="#ffffff"/>')
+    foreach ($st in $stages) {
+        $mid = $st.Top + ($st.Bottom - $st.Top) / 2
+        $out.Add('<rect x="10" y="' + $st.Top + '" width="28" height="' + ($st.Bottom - $st.Top) + '" fill="#dce6f2" stroke="#000000"/>')
+        $out.Add('<text x="24" y="' + $mid + '" transform="rotate(-90 24 ' + $mid + ')" text-anchor="middle" dominant-baseline="middle" font-weight="bold">' + (Xml-Esc $st.Name) + '</text>')
+    }
+    foreach ($b in $body) { $out.Add($b) }
+    $out.Add('</svg>'); $out.Add('')
+    return ($out -join "`n")
+}
+function Prisma-N([hashtable]$C, [string]$K) { if ($C.ContainsKey($K)) { return [string]$C[$K].N } else { return '?' } }
+function Prisma-Parts([hashtable]$C, [string]$K) {
+    if (-not $C.ContainsKey($K)) { return ,@() }
+    return ,@($C[$K].Parts | ForEach-Object { '- ' + $_.Name + $(if ($null -eq $_.N) { '' } else { " (n = $($_.N))" }) })
+}
+function Cmd-Prisma {
+    $sec = Md-Section (Read-TextFile (In-Project 'notes/search_log.md')) 'PRISMA counts'
+    if ($null -eq $sec) { Die 'No "## PRISMA counts" section in notes/search_log.md. See the screen skill for its form.' }
+    $c = @{}
+    foreach ($l in $sec) {
+        if (-not ((Strip-Md $l) -match '^\s*[-*+]\s+(.+?)\s*:\s*([0-9][0-9,]*)\s*(\((.*)\))?\s*\.?\s*$')) { continue }
+        $label = $Matches[1]; $num = $Matches[2]; $inner = if ($Matches[4]) { [string]$Matches[4] } else { '' }
+        foreach ($p in $PrismaItems) {
+            if ($p[1].ToLowerInvariant() -cne $label.ToLowerInvariant()) { continue }
+            $parts = New-Object Collections.ArrayList
+            foreach ($x in ($inner -split ';')) {
+                $x = $x.Trim()
+                if (-not $x) { continue }
+                if ($x -match '^(.*?)[\s:=]*([0-9][0-9,]*)$' -and $Matches[1].Trim()) { [void]$parts.Add([pscustomobject]@{ Name = $Matches[1].Trim(); N = [long]($Matches[2].Replace(',', '')) }) }
+                else { [void]$parts.Add([pscustomobject]@{ Name = $x; N = $null }) }
+            }
+            $c[$p[0]] = [pscustomobject]@{ N = [long]($num.Replace(',', '')); Parts = $parts }
+        }
+    }
+    $ident = @('Records identified from:', "Databases (n = $(Prisma-N $c 'identified'))") + (Prisma-Parts $c 'identified')
+    if ($c.ContainsKey('other')) { $ident += @("Other sources (n = $(Prisma-N $c 'other'))") + (Prisma-Parts $c 'other') }
+    $rows = @(
+        [pscustomobject]@{ Stage = 'Identification'; Left = $ident; Right = @('Records removed before screening:', "Duplicate records (n = $(Prisma-N $c 'duplicates'))") }
+        [pscustomobject]@{ Stage = 'Screening'; Left = @("Records screened (n = $(Prisma-N $c 'screened'))"); Right = (@("Records excluded (n = $(Prisma-N $c 'excluded1'))") + (Prisma-Parts $c 'excluded1')) }
+        [pscustomobject]@{ Stage = 'Screening'; Left = @("Reports sought for retrieval (n = $(Prisma-N $c 'sought'))"); Right = (@("Reports not retrieved (n = $(Prisma-N $c 'notRetrieved'))") + (Prisma-Parts $c 'notRetrieved')) }
+        [pscustomobject]@{ Stage = 'Screening'; Left = @("Reports assessed for eligibility (n = $(Prisma-N $c 'assessed'))"); Right = (@("Reports excluded (n = $(Prisma-N $c 'excluded2')):") + (Prisma-Parts $c 'excluded2')) }
+        [pscustomobject]@{ Stage = 'Included'; Left = @("Studies included in review (n = $(Prisma-N $c 'included'))"); Right = $null }
+    )
+    Write-TextFile (In-Project 'notes/prisma.svg') (Prisma-Svg $rows)
+    Say 'Wrote notes/prisma.svg (PRISMA 2020 flow diagram). Open it in a browser, or insert it in Word (Insert, Pictures).'
+    $problems = New-Object Collections.Generic.List[string]
+    foreach ($p in $PrismaItems) { if ($p[0] -cne 'other' -and -not $c.ContainsKey($p[0])) { $problems.Add("MISSING: $($p[1])") } }
+    $v = @{}
+    foreach ($p in $PrismaItems) { $v[$p[0]] = if ($c.ContainsKey($p[0])) { $c[$p[0]].N } else { $null } }
+    $other = if ($c.ContainsKey('other')) { $c['other'].N } else { 0 }
+    $steps = @()
+    if ($null -ne $v['identified'] -and $null -ne $v['duplicates']) {
+        $steps += ,@(("identified ($($v['identified'])" + $(if ($c.ContainsKey('other')) { " + $other other" } else { '' }) + ") - duplicates ($($v['duplicates']))"), ($v['identified'] + $other - $v['duplicates']), 'screened', 'records screened')
+    }
+    if ($null -ne $v['screened'] -and $null -ne $v['excluded1']) { $steps += ,@("records screened ($($v['screened'])) - records excluded ($($v['excluded1']))", ($v['screened'] - $v['excluded1']), 'sought', 'reports sought') }
+    if ($null -ne $v['sought'] -and $null -ne $v['notRetrieved']) { $steps += ,@("reports sought ($($v['sought'])) - not retrieved ($($v['notRetrieved']))", ($v['sought'] - $v['notRetrieved']), 'assessed', 'reports assessed') }
+    if ($null -ne $v['assessed'] -and $null -ne $v['excluded2']) { $steps += ,@("reports assessed ($($v['assessed'])) - reports excluded ($($v['excluded2']))", ($v['assessed'] - $v['excluded2']), 'included', 'studies included') }
+    foreach ($st in $steps) {
+        if ($null -ne $v[$st[2]] -and $st[1] -ne $v[$st[2]]) { $problems.Add("DOES NOT ADD UP: $($st[0]) = $($st[1]), but $($st[3]) = $($v[$st[2]]).") }
+    }
+    foreach ($p in $PrismaItems) {
+        if (-not $c.ContainsKey($p[0])) { continue }
+        $parts = @($c[$p[0]].Parts)
+        if ($parts.Count -eq 0 -or @($parts | Where-Object { $null -eq $_.N }).Count) { continue }
+        $sum = [long]0
+        foreach ($x in $parts) { $sum += $x.N }
+        if ($sum -ne $c[$p[0]].N) { $problems.Add("DOES NOT ADD UP: the parts of `"$($p[1])`" add up to $sum, not $($c[$p[0]].N).") }
+    }
+    foreach ($m in $problems) { Say $m }
+    if ($problems.Count -eq 0) { Say 'The counts add up.' }
+}
+
 # ---------------------------------------------------------------- setup (interactive; double-click setup-windows.bat)
 function Read-Hidden([string]$Prompt) {
     $sec = Read-Host $Prompt -AsSecureString
@@ -1581,6 +1870,11 @@ Finding papers (OpenAlex; read only; each search is added to notes/searches.md):
   references DOI [--limit N]  the works this one cites
   gaps --collection C | ITEMKEY [...] [--min 2] [--limit N]
                               works cited by several of these papers that are not in your library
+  whats-new [--since YYYY-MM-DD] [--limit N]
+                              run the recorded searches again, for works published since
+Your notes (in this folder; no Zotero needed):
+  extraction-table            notes/extraction.csv from the papers' "Data extraction" sections
+  prisma                      notes/prisma.svg (PRISMA flow diagram) from the counts in search_log.md
   fetch-oa ITEMKEY-or-DOI [...]
                               save legal open-access PDFs into pdfs/
 Changing your library (preview first; writes only with --yes):
@@ -1635,6 +1929,9 @@ switch ($Command) {
     'references'     { Cmd-References }
     'gaps'           { Cmd-Gaps }
     'retractions'    { Cmd-Retractions }
+    'whats-new'      { Cmd-WhatsNew }
+    'extraction-table' { Cmd-ExtractionTable }
+    'prisma'         { Cmd-Prisma }
     'highlights'     { Cmd-Highlights }
     'fulltext'       { Cmd-Fulltext }
     default          { Cmd-Help }

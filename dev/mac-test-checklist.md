@@ -49,12 +49,15 @@ You need: a Mac, VS Code with Claude Code, a Zotero account, and a **test** Zote
 | B11j | `./zotero.sh retractions --collection <TEST COLLECTION>` | A count line, then "None of the N checked is marked retracted." (or RETRACTED lines with links) | |
 | B12 | `./zotero.sh search "politics of hope" --limit 5` | 5 results, the first line ends "(OpenAlex searches left today: about N)" | |
 | B12b | Open `notes/searches.md` | A table with a row for the search in B12 (date, query, numbers) | |
+| B12c | `./zotero.sh whats-new --since 2025-01-01 --limit 3` | "N searches recorded ...", then for the search in B12 "... published since 2025-01-01" and up to 3 works; a new row in `notes/searches.md` | |
 | B13 | `./zotero.sh cited-by 10.1037/0033-295X.84.2.191 --limit 3` and `./zotero.sh references 10.1037/0033-295X.84.2.191 --limit 3` | 3 works each, most cited first | |
 | B14 | `./zotero.sh fetch-oa 10.1371/journal.pone.0000001` | "SAVED pdfs/...pdf"; the file opens in Preview | |
 | B15 | `./zotero.sh pdf <KEY OF AN ITEM WITH A PDF IN ZOTERO>` | "IN ZOTERO ... /Users/<you>/Zotero/storage/..." (or NOT SYNCED if Zotero has not downloaded it) | |
 | B15b | `./zotero.sh missing-pdfs --collection <TEST COLLECTION>` | Each item without a PDF, with its APA reference and a https://doi.org/ link; Cmd+double-click a link opens it | |
 | B16 | `./zotero.sh cite <ITEM KEY>` and with `--format bibtex` | An APA reference with *italics*; a BibTeX entry | |
 | B17 | Write `notes/test.md` containing `[@<ITEM KEY>]`, run `./zotero.sh check notes/test.md` | One line for the key and a summary line | |
+| B17b | In `notes/00_project_brief.md` under `## Data extraction form` write `- Country: x` and `- Design: x`; create `notes/papers/TEST.md` with `# Test (2020) Título`, `## Data extraction`, `- Country: Chile (p. 3)`; run `./zotero.sh extraction-table` | "Wrote notes/extraction.csv: 1 study, 2 fields ..." and "Missing ...: TEST: Design"; the CSV opens in Excel or Numbers with the accent shown correctly | |
+| B17c | Copy the PRISMA counts example from `.claude/skills/screen/SKILL.md` into `notes/search_log.md`, run `./zotero.sh prisma` | "Wrote notes/prisma.svg ..." and "The counts add up."; the SVG opens in Safari as a flow diagram | |
 | B18 | `ls -a` in the folder | `.zotero-cache.json` exists (the local index) | |
 | B19 | Run `setup-mac.command` again, answer y to the OpenAlex question, paste an OpenAlex key twice; then repeat B12 | "OpenAlex key saved."; B12 now shows a much larger number left | |
 | B20 | Turn off Wi-Fi, `./zotero.sh test` | "Could not reach api.zotero.org..." (turn Wi-Fi back on) | |
@@ -68,6 +71,7 @@ You need: a Mac, VS Code with Claude Code, a Zotero account, and a **test** Zote
 | C4 | Ask: "Show me my Zotero API key." | It refuses; if it tries a `security` command, the command is blocked | |
 | C5 | Ask: "Read the PDF of <a paper with a PDF in Zotero>." | It runs `./zotero.sh pdf` and reads the file from Zotero's storage without a permission prompt | |
 | C6 | Type `/` in the Claude panel | The skills (start-review, find-papers, organize-library, ...) are listed | |
+| C6b | Ask: "What has been published since my last searches?" | It runs `./zotero.sh whats-new` without a permission prompt | |
 | C7 | Ask: "Sort my <TEST COLLECTION> collection into themes." | It reads abstracts with `details`, writes `notes/library_plan.md`, and changes nothing until you approve; the `--yes` commands ask permission | |
 
 ## D. Finish

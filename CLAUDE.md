@@ -9,9 +9,10 @@ If the brief is still the blank template, use the **start-review** skill before 
 | Skill | When |
 |---|---|
 | start-review | New project: connection check, interview, type of review, brief, search plan. |
-| find-papers | Searching (OpenAlex), following citations, gaps in the library, checking the library, adding papers. |
-| screen | Applying inclusion criteria with recorded reasons; PRISMA counts (scoping and systematic reviews). |
+| find-papers | Searching (OpenAlex), following citations, gaps in the library, what is new since the last searches, checking the library, adding papers. |
+| screen | Applying inclusion criteria with recorded reasons; PRISMA counts and the flow diagram (scoping and systematic reviews). |
 | read-paper | Finding PDFs (or Zotero's text), reading in full, the user's highlights, the per-paper note, the reading status. |
+| extract-data | The data extraction form, extraction into the paper notes, and the table of studies (`notes/extraction.csv`). |
 | synthesize | Writing the synthesis with `[@ITEMKEY]` citations, and checking them. |
 | organize-library | Sorting the library into collections: a proposed plan first, then filing, moving, renaming. |
 | cite-and-export | Reference lists in a style, BibTeX/RIS, a Word version. |
@@ -36,13 +37,16 @@ In the skills, `zotero <command>` means whichever of these exists. `zotero help`
 | `fulltext KEY ...`: Zotero's text of a PDF that is not on this computer, into `pdfs/` | |
 | `gaps --collection C \| KEY ... [--min 2]`: works cited by several of these papers, not in the library (OpenAlex) | |
 | `retractions --collection C \| KEY ...`: papers marked retracted (OpenAlex) | |
+| `whats-new [--since YYYY-MM-DD]`: the recorded searches again, for works published since (OpenAlex) | |
+| `extraction-table`: `notes/extraction.csv` from the papers' "Data extraction" sections (no Zotero needed) | |
+| `prisma`: `notes/prisma.svg`, the PRISMA flow diagram, from the counts in `notes/search_log.md`, with a check of the sums | |
 | `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `tag KEY tag ...`: add tags (never removes) |
 | `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
 | `check FILE`: the `[@ITEMKEY]` citations in a note (library, reading status, retractions) | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |
 
 Item changes go to Zotero 50 at a time. A line `FAILED KEY : ... changed in the meantime` means the item was edited elsewhere (often by syncing): run the same command again for it.
 
-Every OpenAlex search (`search`, `cited-by`, `references`, `gaps`) is recorded in `notes/searches.md` by the helper. Never edit that file.
+Every OpenAlex search (`search`, `cited-by`, `references`, `gaps`, `whats-new`) is recorded in `notes/searches.md` by the helper. Never edit that file.
 
 The helper keeps a local index of the library in `.zotero-cache.json` (updated on every use; safe to delete).
 
@@ -76,7 +80,7 @@ The helper keeps a local index of the library in `.zotero-cache.json` (updated o
 
 ## 4. Working rules
 
-- Do not modify, move or delete existing files in this folder unless asked. New versions of drafts are new numbered files (`notes/03_synthesis.md`, then `notes/04_...`); keep the old ones. Files kept up to date in place: `notes/STATUS.md`, `notes/papers/ITEMKEY.md`, `notes/search_log.md`, `notes/screening.md`.
+- Do not modify, move or delete existing files in this folder unless asked. New versions of drafts are new numbered files (`notes/03_synthesis.md`, then `notes/04_...`); keep the old ones. Files kept up to date in place: `notes/STATUS.md`, `notes/papers/ITEMKEY.md`, `notes/search_log.md`, `notes/screening.md`. The helper replaces `notes/extraction.csv` and `notes/prisma.svg` each time it makes them: never edit those two by hand.
 - **At the end of each working session, update `notes/STATUS.md`**: date, stage, current files, numbers, next steps, what is waiting on the user, open questions.
 - Record open questions for the user instead of guessing.
 - Privacy: do not send the user's name, email, institution or project details to outside services. If a service (OpenAlex included) asks for contact details, an email or a key, do not supply or request them; the user adds an OpenAlex key only through setup.

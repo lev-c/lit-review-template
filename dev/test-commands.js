@@ -101,7 +101,7 @@ function newProjects(sc) {
   const real = REAL_MAC ? realMacProject(path.join(dir, "real"), servers.real.port) : null;
   for (const root of [mac, ps, real].filter(Boolean)) {
     if (sc.config !== null) fs.writeFileSync(path.join(root, "zotero.json"), JSON.stringify(sc.config === undefined ? CONFIG : sc.config));
-    Object.entries(sc.files || {}).forEach(([rel, text]) => fs.writeFileSync(path.join(root, rel), text));
+    Object.entries(sc.files || {}).forEach(([rel, text]) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); });
   }
   return { mac, ps, psHome, real };
 }
@@ -492,6 +492,112 @@ scenario("cited-by and references", {}, [["cited-by", "https://doi.org/10.5555/S
   assert.deepStrictEqual(log, ['| DATE | OpenAlex cited-by | doi:10.5555/seed "The seed paper" | most cited first | 30 | 5 |',
     '| DATE | OpenAlex references | doi:10.5555/seed "The seed paper" | most cited first | 60 | 10 |',
     '| DATE | OpenAlex references | doi:10.5555/norefs "A paper without references" |  | 0 | 0 |', ""]);
+});
+
+// The files a command writes must be the same, byte for byte, from every helper.
+const sameFile = (roots, rel) => { const all = roots.map((r) => fs.readFileSync(path.join(r, rel))); all.forEach((b, i) => assert.ok(b.equals(all[0]), rel + " differs in " + roots[i])); return all[0].toString("utf8"); };
+const LOG_HEAD = "# Searches\n\nEvery OpenAlex search.\n\n| Date | Source | Query (as sent) | Filters | Results | Shown |\n|---|---|---|---|---|---|\n";
+const WN_LOG = LOG_HEAD + [
+  "| 2015-01-01 10:00 | OpenAlex search | hope |  | 80 | 20 |",
+  "| 2016-06-01 09:00 | OpenAlex search | despair | from 2000; to 2010; type article; sort cited | 5 | 5 |",
+  "| 2014-03-01 10:00 | OpenAlex search | despair | from 2017; sort newest | 3 | 3 |",
+  '| 2015-01-01 11:00 | OpenAlex cited-by | doi:10.5555/seed "The seed paper" | most cited first | 30 | 5 |',
+  '| 2015-01-01 11:00 | OpenAlex references | doi:10.5555/seed "The seed paper" | most cited first | 60 | 10 |',
+  "| 2016-01-01 08:00 | OpenAlex search, new since 2015-01-01 | hope |  | 10 | 10 |",
+  '| 2015-02-01 11:00 | OpenAlex cited-by | doi:10.1234/unknown "Gone" | most cited first | 1 | 1 |',
+  '| 2015-02-01 11:00 | OpenAlex gaps | collection "Hope", 2 items | cited by at least 2; not in the library | 4 | 4 |',
+  "| 2015-03-01 11:00 | OpenAlex search | a \\| b |  | 0 | 0 |", "not a row", ""].join("\r\n");
+scenario("whats-new", { files: { "notes/searches.md": WN_LOG } }, [["whats-new"], ["whats-new", "--since", "2018-01-01", "--limit", "1"], ["whats-new", "--since", "2018-1-1"], ["whats-new", "--limit", "51"]], (r, reqs, roots) => {
+  assert.strictEqual(r[0].code, 0, r[0].err);
+  const out = r[0].out.split("\n"), labels = out.filter((l) => /^(search|cited-by) /.test(l));
+  assert.strictEqual(out[0], "6 searches recorded in notes/searches.md; running each again for works published since its last run.");
+  assert.deepStrictEqual(labels, ["search hope: last run 2016-01-01; 8 published since 2016-01-01.",
+    "search despair  [from 2000; to 2010; type article; sort cited]: SKIPPED (it covers works up to 2010 only).",
+    "search despair  [from 2017; sort newest]: last run 2014-03-01; 2 published since 2017-01-01.",
+    'cited-by doi:10.5555/seed "The seed paper": last run 2015-01-01; 5 published since 2015-01-01.',
+    'cited-by doi:10.1234/unknown "Gone": SKIPPED (OpenAlex no longer finds this DOI).',
+    "search a | b: last run 2015-03-01; nothing published since 2015-03-01."]);
+  assert.strictEqual(out.length, 1 + 6 * 2 + 8 + 2 + 5 + 1, r[0].out);
+  assert.ok(out.some((l) => l.includes("[IN LIBRARY PAPR")), "marks works already in the library");
+  const p = reqs.filter((q) => q.path.startsWith("/openalex/works")).map((q) => q.path);
+  assert.ok(p.includes("/openalex/works?search=hope&per_page=10&select=id,doi,display_name,publication_year,authorships,primary_location,cited_by_count,open_access,type&filter=from_publication_date:2016-01-01"), p.join("\n"));
+  assert.ok(p.some((x) => x.includes("search=despair&") && x.endsWith("&filter=from_publication_date:2017-01-01&sort=publication_date:desc")), p.join("\n"));
+  assert.ok(p.some((x) => x.startsWith("/openalex/works?filter=cites:W999,from_publication_date:2015-01-01&sort=publication_date:desc&per_page=10")), p.join("\n"));
+  assert.ok(p.some((x) => x.startsWith("/openalex/works?search=a%20%7C%20b&")), "the query as recorded, | included");
+  assert.ok(!p.some((x) => x.includes("despair") && x.includes("2010")), "the search that cannot have new works is not run");
+  const out2 = r[1].out.split("\n");
+  assert.strictEqual(out2[0], "6 searches recorded in notes/searches.md; running each again for works published since 2018-01-01.");
+  assert.ok(out2.some((l) => /^search hope: last run \d{4}-\d\d-\d\d; 4 published since 2018-01-01, showing 1\.$/.test(l)), r[1].out);
+  assert.strictEqual(r[2].err, "--since must be a date, like 2026-01-31.\n");
+  assert.strictEqual(r[3].err, "--limit must be a number from 1 to 50.\n");
+  const log = normLog(fs.readFileSync(path.join(roots[0], "notes", "searches.md"), "utf8")).split("\n").slice(16);
+  assert.deepStrictEqual(log.slice(0, 4), ["| DATE | OpenAlex search, new since 2016-01-01 | hope |  | 8 | 8 |",
+    "| DATE | OpenAlex search, new since 2017-01-01 | despair | from 2017; sort newest | 2 | 2 |",
+    '| DATE | OpenAlex cited-by, new since 2015-01-01 | doi:10.5555/seed "The seed paper" | most cited first | 5 | 5 |',
+    "| DATE | OpenAlex search, new since 2015-03-01 | a \\| b |  | 0 | 0 |"], log.join("\n"));
+  assert.strictEqual(log.length, 4 + 4 + 1, "the second run is recorded too; the failed ones are not");
+});
+const MANY = LOG_HEAD + Array.from({ length: 27 }, (_, i) => "| 20" + String(10 + (i % 9)).padStart(2, "0") + "-0" + (1 + Math.floor(i / 9)) + "-01 10:00 | OpenAlex search | hope " + i + " |  | 1 | 1 |").join("\n") + "\n";
+scenario("whats-new: at most 25", { files: { "notes/searches.md": MANY } }, [["whats-new", "--limit", "1"]], ([r], reqs) => {
+  assert.strictEqual(r.out.split("\n")[0], "27 searches recorded in notes/searches.md; running the 25 most recent again for works published since its last run.");
+  const ran = reqs.filter((q) => q.path.startsWith("/openalex/works?search=")).map((q) => q.path.match(/search=hope%20(\d+)&/)[1]);
+  assert.deepStrictEqual(ran.slice(0, 25), Array.from({ length: 27 }, (_, i) => String(i)).filter((i) => i !== "0" && i !== "9"), "the oldest two left out, the rest in the recorded order");
+});
+scenario("whats-new: nothing recorded", {}, [["whats-new"]], ([r]) => {
+  assert.strictEqual(r.err, "No searches recorded yet in notes/searches.md. Run a search (or cited-by) first; this command then runs it again for newer works.\n");
+});
+
+const BRIEF = "# Project brief\r\n\r\n## Data extraction form\r\n\r\n- Country: where the study was done\r\n- **Sample size**: number of participants\r\n* Design\r\n- Main finding: in one sentence\r\n\r\n## Something else\r\n- Not a field: x\r\n";
+const PAPER_A = "# Pérez (2019) Esperanza y política\n\n## Summary\n- Country: not this one\n\n## Data extraction\n- Country: Chile (p. 3)\n- Sample size: 1,204 (p. 5)\n- **Design**: survey, \"panel\" (p. 4)\n- Main finding: hope predicts\n  turnout (p. 9)\n- Funding: none stated\n\n### Later notes\n- country: also Peru\n\n## Next\n- Design: not this one\n";
+const PAPER_B = "# Smith (2020) Hope\n\n## data extraction\n- country: NR\n- Sample size:\n- Effect size: d = 0.3\n";
+scenario("extraction-table", { files: { "notes/00_project_brief.md": BRIEF, "notes/papers/AAAA2222.md": PAPER_A, "notes/papers/BBBB2222.md": PAPER_B,
+  "notes/papers/CCCC2222.md": "# No section\n\nJust notes.\n", "notes/papers/notes.txt": "- Country: x" } }, [["extraction-table"]], ([r], reqs, roots) => {
+  assert.strictEqual(r.out, ["Wrote notes/extraction.csv: 2 studies, 6 fields (4 from the form in the brief, 2 not in it).",
+    "Missing (no line, or no value; write NR when a paper does not report it): BBBB2222: Sample size, Design, Main finding",
+    "Not in the brief's form (extra columns): Funding (AAAA2222), Effect size (BBBB2222)", ""].join("\n"));
+  assert.strictEqual(sameFile(roots, "notes/extraction.csv"), "\ufeff" + ["Item key,Study,Country,Sample size,Design,Main finding,Funding,Effect size",
+    'AAAA2222,Pérez (2019) Esperanza y política,Chile (p. 3); also Peru,"1,204 (p. 5)","survey, ""panel"" (p. 4)",hope predicts turnout (p. 9),none stated,',
+    "BBBB2222,Smith (2020) Hope,NR,,,,,d = 0.3", ""].join("\r\n"));
+  assert.strictEqual(reqs.length, 0, "no Zotero or OpenAlex needed");
+});
+scenario("extraction-table without a form", { config: null, noKey: true, files: { "notes/papers/BBBB2222.md": PAPER_B } }, [["extraction-table"]], ([r], reqs, roots) => {
+  assert.strictEqual(r.out, ['Wrote notes/extraction.csv: 1 study, 3 fields (in the order found: the brief has no "## Data extraction form" section).',
+    "Missing (no line, or no value; write NR when a paper does not report it): BBBB2222: Sample size", ""].join("\n"));
+  assert.strictEqual(sameFile(roots, "notes/extraction.csv"), "\ufeffItem key,Study,country,Sample size,Effect size\r\nBBBB2222,Smith (2020) Hope,NR,,d = 0.3\r\n");
+});
+scenario("extraction-table with nothing extracted", { files: { "notes/papers/CCCC2222.md": "# x\n" } }, [["extraction-table"]], ([r]) => {
+  assert.strictEqual(r.err, 'No paper notes with a "## Data extraction" section in notes/papers/. See the extract-data skill.\n');
+});
+
+const PRISMA_LOG = "# Search log\n\nSome notes.\n\n## PRISMA counts\n\n- Records identified from databases: 1,234 (OpenAlex 1,000; Web of Science & <Scopus> 234)\n" +
+  "- Records identified from other sources: 6 (citation searching: 6)\n- **Duplicates removed**: 40\n- Records screened: 1,200\n" +
+  "- Records excluded: 1,100 (off topic 1,000; wrong design 99)\n- Reports sought for retrieval: 100\n- Reports not retrieved: 5\n" +
+  "- Reports assessed for eligibility: 95\n- reports excluded: 60 (not empirical 30; wrong population 30; no access)\n- Studies included in review: 30.\n\n## Later\n- Records screened: 7\n";
+scenario("prisma", { config: null, noKey: true, files: { "notes/search_log.md": PRISMA_LOG } }, [["prisma"]], ([r], reqs, roots) => {
+  assert.strictEqual(r.out, ["Wrote notes/prisma.svg (PRISMA 2020 flow diagram). Open it in a browser, or insert it in Word (Insert, Pictures).",
+    "DOES NOT ADD UP: reports assessed (95) - reports excluded (60) = 35, but studies included = 30.",
+    'DOES NOT ADD UP: the parts of "Records excluded" add up to 1099, not 1100.', ""].join("\n"));
+  const svg = sameFile(roots, "notes/prisma.svg");
+  assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="'), svg.slice(0, 80));
+  for (const t of ["Databases (n = 1234)", "- Web of Science &amp; &lt;Scopus&gt; (n = 234)", "Other sources (n = 6)", "- citation searching (n = 6)", "Duplicate records (n = 40)",
+    "Records excluded (n = 1100)", "Reports excluded (n = 60):", "- no access</text>", "Studies included in review (n = 30)", ">Identification<", ">Screening<", ">Included<"])
+    assert.ok(svg.includes(t), t);
+  assert.ok(!/\d\.\d/.test(svg.replace(/font-size="13"/, "")), "whole-number coordinates");
+  assert.strictEqual((svg.match(/<rect /g) || []).length, 1 + 3 + 9, "background, 3 stage bars, 9 boxes");
+});
+scenario("prisma: counts missing", { config: null, noKey: true, files: { "notes/search_log.md": "## PRISMA counts\n- Records identified from databases: 10\n- Duplicates removed: 2\n- Records screened: 9\n" } }, [["prisma"]], ([r], reqs, roots) => {
+  assert.strictEqual(r.out, ["Wrote notes/prisma.svg (PRISMA 2020 flow diagram). Open it in a browser, or insert it in Word (Insert, Pictures).",
+    "MISSING: Records excluded", "MISSING: Reports sought for retrieval", "MISSING: Reports not retrieved", "MISSING: Reports assessed for eligibility",
+    "MISSING: Reports excluded", "MISSING: Studies included in review", "DOES NOT ADD UP: identified (10) - duplicates (2) = 8, but records screened = 9.", ""].join("\n"));
+  assert.ok(sameFile(roots, "notes/prisma.svg").includes("Records excluded (n = ?)"));
+});
+scenario("prisma: counts that add up", { config: null, noKey: true, files: { "notes/search_log.md": "## PRISMA Counts\r\n- Records identified from databases: 10\r\n- Duplicates removed: 2\r\n- Records screened: 8\r\n" +
+  "- Records excluded: 3\r\n- Reports sought for retrieval: 5\r\n- Reports not retrieved: 0\r\n- Reports assessed for eligibility: 5\r\n- Reports excluded: 1 (wrong design 1)\r\n- Studies included in review: 4\r\n" } },
+  [["prisma"]], ([r]) => {
+  assert.strictEqual(r.out, "Wrote notes/prisma.svg (PRISMA 2020 flow diagram). Open it in a browser, or insert it in Word (Insert, Pictures).\nThe counts add up.\n");
+});
+scenario("prisma: no counts", { config: null, noKey: true, files: { "notes/search_log.md": "# Search log\n" } }, [["prisma"]], ([r]) => {
+  assert.strictEqual(r.err, 'No "## PRISMA counts" section in notes/search_log.md. See the screen skill for its form.\n');
 });
 
 // ------------------------------------------------------------------ run

@@ -24,6 +24,14 @@ description: Search for papers with OpenAlex, follow citations from key papers, 
 - It costs about one OpenAlex search per 50 papers looked up, plus up to 4 to check the works found. Items without a DOI, or not in OpenAlex, are listed and left out: say so.
 - The results are candidates like any search result: record them, check them with `has`, and add them only when the user asks (paywalled ones as below).
 
+## What is new since the last search: `whats-new`
+`zotero whats-new` runs every `search` and `cited-by` recorded in `notes/searches.md` again, for works published since that search was last run (each has its own date; `--since YYYY-MM-DD` sets one date for all). It shows up to 10 per search (`--limit N`, at most 50) and records each run in `searches.md`.
+- Use it when the user returns to a review after weeks or months, or before finishing a draft, to catch new work.
+- Each search costs one OpenAlex search, and at most the 25 most recent are run: with the free allowance, say how many it will run before you start.
+- A search limited to earlier years (`--to`) is skipped, because it can have nothing new. `references` and `gaps` are not run again.
+- "Published since" is the publication date OpenAlex records; works added to OpenAlex late with an older date are not shown. For a systematic review's update, run the full searches again instead.
+- The results are candidates like any search result: record them (below), and add them only when the user asks.
+
 ## Record candidates
 Write `notes/02_candidates.md` (or the next number): one line per paper with author, year, title, DOI or OpenAlex ID, and one line on why it might matter for the question. Group by theme. Mark the ones already in the library.
 

@@ -1,5 +1,24 @@
 # Changelog: literature-review template
 
+## 2026-12-22 (data extraction, what's new, PRISMA diagram)
+- New command `extraction-table` in both helpers (no Zotero needed): reads the brief's "## Data extraction form" bullets (field names,
+  in order) and each `notes/papers/*.md` "## Data extraction" section ("- Field: value"; indented lines continue a value; a repeated field
+  is joined with "; "; `###` subheadings stay in the section), and writes `notes/extraction.csv` (UTF-8 with BOM, CRLF, for Excel):
+  Item key, Study (the note's first "# " line), the form's fields, then fields not in the form. Reports missing values per paper and the
+  extra fields. Field names match case-insensitively.
+- New command `whats-new [--since YYYY-MM-DD] [--limit N]`: reads the `search` and `cited-by` rows of `notes/searches.md` (one per
+  distinct query and filters; last run = latest date, "new since" rows included), runs each again (at most the 25 most recent) with
+  `from_publication_date` (cited-by: `cites:W...`, newest first), skips a search whose `--to` year is past, and records each run as
+  "OpenAlex search, new since DATE". `from_created_date` would be better but is premium-only in OpenAlex.
+- New command `prisma`: reads the "## PRISMA counts" section of `notes/search_log.md` (fixed labels, "Label: 1,234 (part 1,000; part
+  234)") and writes `notes/prisma.svg`, a PRISMA 2020 flow diagram (plain SVG, whole-number coordinates, wraps text, keeps "(n = N)"
+  together); reports missing counts, stages that do not follow from the one before, and parts that do not add up to their total.
+- New skill extract-data (form agreed with the user and recorded in the brief, pilot on 2-3 papers, full text only, page numbers, NR,
+  never guess, second checker). find-papers (whats-new), screen (the exact counts form, `prisma`), synthesize, CLAUDE.md, README,
+  settings and the brief template (an empty "Data extraction form" section) updated.
+- Tests: scenario files may be in subfolders; files written by a command are compared byte for byte between the helpers; 10 new
+  scenarios (48 in all).
+
 ## 2026-12-22 (retractions, search record, automatic releases)
 - New command `retractions --collection C | KEY ...` in both helpers: OpenAlex's `is_retracted` for each item with a DOI (shared lookup
   `worksForDois` / `Works-ForDois`: 50 DOIs per request, a DOI with `,` or `|` on its own; also used by `gaps`). `check FILE` now ends

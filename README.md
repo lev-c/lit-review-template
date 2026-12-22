@@ -8,12 +8,13 @@ Works on **Windows** and **Mac**, with nothing else to install.
 
 | Claude can | Claude cannot |
 |---|---|
-| Search for papers (OpenAlex) and follow their citations; find works that several of your papers cite but you don't have | Open paywalled papers or use your university login |
+| Search for papers (OpenAlex) and follow their citations; find works that several of your papers cite but you don't have; rerun your searches later for what is new | Open paywalled papers or use your university login |
 | Check what is already in your library, by DOI or title | Delete papers or collections, or edit a paper's details |
 | Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
 | Sort your library: put papers into collections, move them between collections, create, rename and rearrange collections, set reading status | Search Web of Science, Scopus or other subscription databases |
 | Find your PDFs, download legal open-access copies, read them, and read your own highlights and notes from Zotero | See your Zotero key |
 | Write notes and a synthesis, check every citation (and whether any cited paper was retracted), make reference lists in any style | Guarantee a complete systematic search on its own |
+| Fill a data extraction form for each paper and make the table of studies (a CSV for Excel); draw the PRISMA flow diagram from your counts and check that they add up | Screen or extract data for you without your checking: it is a first pass |
 
 ## Set up
 
@@ -64,6 +65,9 @@ Other things to try:
 - *"What does Lindroth (2019) cite, and who cites it?"*
 - *"What do the papers in my Hope collection cite that I don't have yet?"*
 - *"Is any paper in my library retracted?"*
+- *"What has been published since my last searches?"* (Claude reruns the searches it recorded, for newer work only.)
+- *"Set up a data extraction form, and extract from the included papers."* (Scoping and systematic reviews: Claude proposes the fields, pilots them on two or three papers for you to check, then builds `notes/extraction.csv`.)
+- *"Draw the PRISMA diagram."* (From the counts in `notes/search_log.md`; Claude points out any that do not add up.)
 - *"Summarise my highlights on these three papers."* (Highlights and comments you made in Zotero's PDF reader.)
 - *"Which papers in my Hope collection have no PDF yet? Give me the links."*
 - *"Sort my Hope collection into themes."* (Claude reads the abstracts, writes a plan with a reason for each paper, and changes nothing until you approve it. Empty collections are left for you to delete.)

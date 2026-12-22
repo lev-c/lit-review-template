@@ -168,7 +168,7 @@ var ZoteroCore = (function () {
   function hasTag(it, tag) { return it.tags.some(function (t) { return t.tag === tag; }); }
 
   // ---------------------------------------------------------------- arguments and collections
-  var VALUE_OPTIONS = ["--collection", "--tag", "--parent", "--style", "--format", "--from", "--to", "--type", "--limit", "--sort", "--min"];
+  var VALUE_OPTIONS = ["--collection", "--tag", "--parent", "--style", "--format", "--from", "--to", "--type", "--limit", "--sort", "--min", "--since"];
   function parseArgs(rest) {
     var words = [], opts = {}, flags = {};
     for (var i = 0; i < rest.length; i++) {
@@ -1118,6 +1118,240 @@ var ZoteroCore = (function () {
       : "None of the " + rc.checked.length + " checked is marked retracted.");
   }
 
+  // ---------------------------------------------------------------- notes in the project (no Zotero needed)
+  function stripMd(s) { return str(s).split("**").join("").split("__").join(""); }
+  // The lines under "# title" or "## title" (any case), up to the next heading of level 1 or 2; null if there is none.
+  function mdSection(text, title) {
+    var lines = str(text).replace(/\r\n?/g, "\n").split("\n"), out = null;
+    for (var i = 0; i < lines.length; i++) {
+      var h = lines[i].match(/^#{1,2}\s+(.*?)\s*$/);
+      if (h) {
+        if (out) break;
+        if (stripMd(h[1]).toLowerCase() === title.toLowerCase()) out = [];
+        continue;
+      }
+      if (out) out.push(lines[i]);
+    }
+    return out;
+  }
+  // "- Name: value" -> [name, value]
+  function bulletField(line) {
+    var m = stripMd(line).match(/^\s*[-*+]\s+([^:]+?)\s*:\s*(.*)$/);
+    return m ? [m[1].trim(), m[2].trim()] : null;
+  }
+  // The cells of a Markdown table row ("\|" is a | inside a cell); null if the line is not a row.
+  function splitRow(line) {
+    var t = str(line).trim(), cells = [], cur = "";
+    if (t.charAt(0) !== "|") return null;
+    for (var i = 1; i < t.length; i++) {
+      var ch = t.charAt(i);
+      if (ch === "\\" && t.charAt(i + 1) === "|") { cur += "|"; i++; }
+      else if (ch === "|") { cells.push(cur.trim()); cur = ""; }
+      else cur += ch;
+    }
+    if (cur.trim()) cells.push(cur.trim());
+    return cells;
+  }
+  function csvCell(v) { v = str(v); return /[",\r\n]/.test(v) || v !== v.trim() ? "\"" + v.split("\"").join("\"\"") + "\"" : v; }
+
+  // Collects the "## Data extraction" sections of the paper notes (notes/papers/KEY.md, lines "- Field: value (p. X)") into
+  // notes/extraction.csv, one row per paper, with the columns of the brief's "## Data extraction form".
+  function cmdExtractionTable(io) {
+    var form = [], formIndex = {};
+    (mdSection(io.readFile("notes/00_project_brief.md"), "Data extraction form") || []).forEach(function (l) {
+      var m = stripMd(l).match(/^\s*[-*+]\s+([^:]+?)\s*(:.*)?$/);
+      if (!m || !m[1].trim()) return;
+      var name = m[1].trim(), low = name.toLowerCase();
+      if (!own(formIndex, low)) { formIndex[low] = form.length; form.push(name); }
+    });
+    var names = (io.listDir("notes/papers") || []).filter(function (n) { return /\.md$/i.test(n); }).sort(ordinal);
+    var papers = [], extras = [], extraIndex = {}, extraFirst = {};
+    names.forEach(function (n) {
+      var text = io.readFile("notes/papers/" + n), sec = mdSection(text, "Data extraction");
+      if (!sec) return;
+      var values = {}, last = null, key = n.replace(/\.md$/i, "");
+      var title = (str(text).replace(/\r\n?/g, "\n").split("\n").filter(function (l) { return /^#\s/.test(l); })[0] || "").replace(/^#\s+/, "");
+      sec.forEach(function (l) {
+        var b = bulletField(l);
+        if (b) {
+          last = b[0].toLowerCase();
+          values[last] = own(values, last) && values[last] ? values[last] + "; " + b[1] : b[1];
+          if (!own(formIndex, last) && !own(extraIndex, last)) { extraIndex[last] = extras.length; extras.push(b[0]); extraFirst[last] = key; }
+        } else if (last && /^\s+\S/.test(l)) {
+          values[last] = (values[last] + " " + stripMd(l).trim()).trim();
+        }
+      });
+      papers.push({ key: key, title: stripMd(title).trim(), values: values });
+    });
+    if (!papers.length) die("No paper notes with a \"## Data extraction\" section in notes/papers/. See the extract-data skill.");
+    var cols = form.concat(extras), lows = cols.map(function (c) { return c.toLowerCase(); });
+    var lines = [["Item key", "Study"].concat(cols).map(csvCell).join(",")];
+    papers.forEach(function (p) {
+      lines.push([p.key, p.title].concat(lows.map(function (c) { return own(p.values, c) ? p.values[c] : ""; })).map(csvCell).join(","));
+    });
+    io.writeFile("notes/extraction.csv", "\ufeff" + lines.join("\r\n") + "\r\n");
+    io.out("Wrote notes/extraction.csv: " + papers.length + (papers.length === 1 ? " study, " : " studies, ") + cols.length + " fields" +
+      (form.length ? " (" + form.length + " from the form in the brief" + (extras.length ? ", " + extras.length + " not in it" : "") + ")." :
+        " (in the order found: the brief has no \"## Data extraction form\" section)."));
+    var check = form.length ? form : extras, gaps = [];
+    papers.forEach(function (p) {
+      var miss = check.filter(function (c) { var low = c.toLowerCase(); return !own(p.values, low) || !p.values[low]; });
+      if (miss.length) gaps.push(p.key + ": " + miss.join(", "));
+    });
+    if (gaps.length) io.out("Missing (no line, or no value; write NR when a paper does not report it): " + gaps.join("; "));
+    if (form.length && extras.length) io.out("Not in the brief's form (extra columns): " + extras.map(function (e) { return e + " (" + extraFirst[e.toLowerCase()] + ")"; }).join(", "));
+  }
+
+  // Runs the recorded searches (notes/searches.md) again, for works published since each was last run.
+  function cmdWhatsNew(io, rest) {
+    var a = parseArgs(rest), limit = getLimit(a, 10, 50), since = a.opts["--since"];
+    if (since !== undefined && !/^\d{4}-\d\d-\d\d$/.test(since)) die("--since must be a date, like 2026-01-31.");
+    var specs = [], byKey = {};
+    str(io.readFile(SEARCH_LOG)).replace(/\r\n?/g, "\n").split("\n").forEach(function (line) {
+      var c = splitRow(line);
+      if (!c || c.length < 4 || !/^\d{4}-\d\d-\d\d/.test(c[0])) return;
+      var m = c[1].match(/^OpenAlex (search|cited-by)(, new since \d{4}-\d\d-\d\d)?$/);
+      if (!m) return;
+      var key = m[1] + "\u0001" + c[2] + "\u0001" + c[3], day = c[0].slice(0, 10);
+      if (!own(byKey, key)) { byKey[key] = { kind: m[1], query: c[2], filters: c[3], last: day, order: specs.length }; specs.push(byKey[key]); }
+      else if (ordinal(day, byKey[key].last) > 0) byKey[key].last = day;
+    });
+    if (!specs.length) die("No searches recorded yet in " + SEARCH_LOG + ". Run a search (or cited-by) first; this command then runs it again for newer works.");
+    var run = specs, MAX = 25;
+    if (specs.length > MAX) {
+      run = specs.slice().sort(function (x, y) { return ordinal(y.last, x.last) || x.order - y.order; }).slice(0, MAX)
+        .sort(function (x, y) { return x.order - y.order; });
+    }
+    var dois = libraryDoisIfAvailable(io);
+    io.out(specs.length + " searches recorded in " + SEARCH_LOG + "; running " + (run.length < specs.length ? "the " + run.length + " most recent" : "each") +
+      " again for works published since " + (since ? since : "its last run") + ".");
+    run.forEach(function (sp) {
+      var from = since || sp.last, r, label;
+      io.out("");
+      if (sp.kind === "search") {
+        var fl = {};
+        sp.filters.split(";").forEach(function (p) { p = p.trim(); var i = p.indexOf(" "); if (i > 0) fl[" " + p.slice(0, i)] = p.slice(i + 1); });
+        label = "search " + sp.query + (sp.filters ? "  [" + sp.filters + "]" : "");
+        var fromDate = own(fl, " from") && ordinal(fl[" from"] + "-01-01", from) > 0 ? fl[" from"] + "-01-01" : from;
+        if (own(fl, " to") && ordinal(fl[" to"] + "-12-31", fromDate) < 0) { io.out(label + ": SKIPPED (it covers works up to " + fl[" to"] + " only)."); return; }
+        var filters = ["from_publication_date:" + fromDate];
+        if (own(fl, " to")) filters.push("to_publication_date:" + fl[" to"] + "-12-31");
+        if (own(fl, " type")) filters.push("type:" + enc(fl[" type"]));
+        var sort = fl[" sort"] === "cited" ? "cited_by_count:desc" : fl[" sort"] === "newest" ? "publication_date:desc" : "";
+        r = openalex(io, "/works?search=" + enc(sp.query) + "&per_page=" + limit + "&select=" + WORK_FIELDS + "&filter=" + filters.join(",") + (sort ? "&sort=" + sort : ""), false);
+        from = fromDate;
+      } else {
+        label = "cited-by " + sp.query;
+        var doi = (sp.query.match(/^doi:(\S+)/) || [])[1];
+        var w = doi ? openalex(io, "/works/doi:" + enc(doi) + "?select=id,display_name", true) : null;
+        if (!w) { io.out(label + ": SKIPPED (OpenAlex no longer finds this DOI)."); return; }
+        r = openalex(io, "/works?filter=cites:" + shortId(w.data.id) + ",from_publication_date:" + from + "&sort=publication_date:desc&per_page=" + limit + "&select=" + WORK_FIELDS, false);
+      }
+      var results = r.data.results || [], count = Number(r.data.meta && r.data.meta.count) || 0;
+      io.out(label + ": last run " + sp.last + "; " + (count ? count + " published since " + from + (results.length < count ? ", showing " + results.length : "") : "nothing published since " + from) + ".");
+      results.forEach(function (x, i) { io.out(formatWork(x, i + 1, dois)); });
+      logSearch(io, ["OpenAlex " + sp.kind + ", new since " + from, sp.query, sp.filters, count, results.length]);
+    });
+  }
+
+  // The PRISMA 2020 flow diagram (notes/prisma.svg), from the "## PRISMA counts" section of notes/search_log.md.
+  var PRISMA = [["identified", "Records identified from databases"], ["other", "Records identified from other sources"], ["duplicates", "Duplicates removed"],
+    ["screened", "Records screened"], ["excluded1", "Records excluded"], ["sought", "Reports sought for retrieval"], ["notRetrieved", "Reports not retrieved"],
+    ["assessed", "Reports assessed for eligibility"], ["excluded2", "Reports excluded"], ["included", "Studies included in review"]];
+  function xml(s) { return str(s).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split("\"").join("&quot;"); }
+  function wrapText(s, width) {
+    // "(n = 12)" is kept on one line.
+    var words = str(s).replace(/\s+/g, " ").trim().split("(n = ").join("(n\u0001=\u0001").split(" "), lines = [], cur = "";
+    words.forEach(function (w) {
+      if (!cur) cur = w;
+      else if ((cur + " " + w).length <= width) cur += " " + w;
+      else { lines.push(cur); cur = w; }
+    });
+    lines.push(cur);
+    return lines.map(function (l) { return l.split("\u0001").join(" "); });
+  }
+  function prismaSvg(rows) {
+    var LX = 50, LW = 400, RX = 500, RW = 290, LINE = 18, PAD = 12, GAP = 36, y = 20, body = [], stages = [], prev = -1;
+    function box(x, top, w, h, lines) {
+      body.push('<rect x="' + x + '" y="' + top + '" width="' + w + '" height="' + h + '" fill="#ffffff" stroke="#000000"/>');
+      lines.forEach(function (l, i) { body.push('<text x="' + (x + 10) + '" y="' + (top + PAD + 13 + i * LINE) + '">' + xml(l) + "</text>"); });
+    }
+    function arrow(x1, y1, x2, y2) { body.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="#000000" marker-end="url(#arrow)"/>'); }
+    rows.forEach(function (row) {
+      var left = [], right = [];
+      row.left.forEach(function (l) { left = left.concat(wrapText(l, 52)); });
+      (row.right || []).forEach(function (l) { right = right.concat(wrapText(l, 36)); });
+      var h = Math.max(PAD * 2 + Math.max(left.length, right.length) * LINE, 72);   // 72: room for a stage's name
+      if (prev >= 0) arrow(LX + LW / 2, prev, LX + LW / 2, y);
+      box(LX, y, LW, h, left);
+      if (row.right) { box(RX, y, RW, h, right); arrow(LX + LW, y + h / 2, RX, y + h / 2); }
+      var st = stages[stages.length - 1];
+      if (st && st.name === row.stage) st.bottom = y + h; else stages.push({ name: row.stage, top: y, bottom: y + h });
+      prev = y + h;
+      y += h + GAP;
+    });
+    var H = y - GAP + 20, out = [];
+    out.push('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="' + H + '" viewBox="0 0 800 ' + H + '" font-family="Arial, Helvetica, sans-serif" font-size="13">');
+    out.push('<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker></defs>');
+    out.push('<rect width="800" height="' + H + '" fill="#ffffff"/>');
+    stages.forEach(function (st) {
+      var mid = st.top + (st.bottom - st.top) / 2;
+      out.push('<rect x="10" y="' + st.top + '" width="28" height="' + (st.bottom - st.top) + '" fill="#dce6f2" stroke="#000000"/>');
+      out.push('<text x="24" y="' + mid + '" transform="rotate(-90 24 ' + mid + ')" text-anchor="middle" dominant-baseline="middle" font-weight="bold">' + xml(st.name) + "</text>");
+    });
+    return out.concat(body, ["</svg>", ""]).join("\n");
+  }
+  function cmdPrisma(io) {
+    var sec = mdSection(io.readFile("notes/search_log.md"), "PRISMA counts");
+    if (!sec) die("No \"## PRISMA counts\" section in notes/search_log.md. See the screen skill for its form.");
+    var c = {};
+    sec.forEach(function (l) {
+      var m = stripMd(l).match(/^\s*[-*+]\s+(.+?)\s*:\s*([0-9][0-9,]*)\s*(\((.*)\))?\s*\.?\s*$/);
+      if (!m) return;
+      PRISMA.forEach(function (p) {
+        if (p[1].toLowerCase() !== m[1].toLowerCase()) return;
+        var parts = (m[4] || "").split(";").map(function (x) { return x.trim(); }).filter(function (x) { return x; }).map(function (x) {
+          var d = x.match(/^(.*?)[\s:=]*([0-9][0-9,]*)$/);
+          return d && d[1].trim() ? { name: d[1].trim(), n: parseInt(d[2].split(",").join(""), 10) } : { name: x, n: null };
+        });
+        c[p[0]] = { n: parseInt(m[2].split(",").join(""), 10), parts: parts };
+      });
+    });
+    function n(k) { return own(c, k) ? String(c[k].n) : "?"; }
+    function partLines(k) { return own(c, k) ? c[k].parts.map(function (p) { return "- " + p.name + (p.n === null ? "" : " (n = " + p.n + ")"); }) : []; }
+    var ident = ["Records identified from:", "Databases (n = " + n("identified") + ")"].concat(partLines("identified"));
+    if (own(c, "other")) ident = ident.concat(["Other sources (n = " + n("other") + ")"], partLines("other"));
+    var rows = [
+      { stage: "Identification", left: ident, right: ["Records removed before screening:", "Duplicate records (n = " + n("duplicates") + ")"] },
+      { stage: "Screening", left: ["Records screened (n = " + n("screened") + ")"], right: ["Records excluded (n = " + n("excluded1") + ")"].concat(partLines("excluded1")) },
+      { stage: "Screening", left: ["Reports sought for retrieval (n = " + n("sought") + ")"], right: ["Reports not retrieved (n = " + n("notRetrieved") + ")"].concat(partLines("notRetrieved")) },
+      { stage: "Screening", left: ["Reports assessed for eligibility (n = " + n("assessed") + ")"], right: ["Reports excluded (n = " + n("excluded2") + "):"].concat(partLines("excluded2")) },
+      { stage: "Included", left: ["Studies included in review (n = " + n("included") + ")"], right: null },
+    ];
+    io.writeFile("notes/prisma.svg", prismaSvg(rows));
+    io.out("Wrote notes/prisma.svg (PRISMA 2020 flow diagram). Open it in a browser, or insert it in Word (Insert, Pictures).");
+    var problems = [];
+    PRISMA.forEach(function (p) { if (p[0] !== "other" && !own(c, p[0])) problems.push("MISSING: " + p[1]); });
+    function v(k) { return own(c, k) ? c[k].n : null; }
+    function step(text, value, k, label) {
+      if (value === null || v(k) === null || value === v(k)) return;
+      problems.push("DOES NOT ADD UP: " + text + " = " + value + ", but " + label + " = " + v(k) + ".");
+    }
+    var other = own(c, "other") ? c.other.n : 0;
+    if (v("identified") !== null && v("duplicates") !== null)
+      step("identified (" + v("identified") + (own(c, "other") ? " + " + other + " other" : "") + ") - duplicates (" + v("duplicates") + ")", v("identified") + other - v("duplicates"), "screened", "records screened");
+    if (v("screened") !== null && v("excluded1") !== null) step("records screened (" + v("screened") + ") - records excluded (" + v("excluded1") + ")", v("screened") - v("excluded1"), "sought", "reports sought");
+    if (v("sought") !== null && v("notRetrieved") !== null) step("reports sought (" + v("sought") + ") - not retrieved (" + v("notRetrieved") + ")", v("sought") - v("notRetrieved"), "assessed", "reports assessed");
+    if (v("assessed") !== null && v("excluded2") !== null) step("reports assessed (" + v("assessed") + ") - reports excluded (" + v("excluded2") + ")", v("assessed") - v("excluded2"), "included", "studies included");
+    PRISMA.forEach(function (p) {
+      if (!own(c, p[0]) || !c[p[0]].parts.length || c[p[0]].parts.some(function (x) { return x.n === null; })) return;
+      var sum = c[p[0]].parts.reduce(function (t, x) { return t + x.n; }, 0);
+      if (sum !== c[p[0]].n) problems.push("DOES NOT ADD UP: the parts of \"" + p[1] + "\" add up to " + sum + ", not " + c[p[0]].n + ".");
+    });
+    problems.forEach(function (p) { io.out(p); });
+    if (!problems.length) io.out("The counts add up.");
+  }
+
   function help(io) {
     [
       "Commands (run as  " + io.cmd + " <command>). --collection takes a collection's key or its name.",
@@ -1149,6 +1383,11 @@ var ZoteroCore = (function () {
       "  references DOI [--limit N]  the works this one cites",
       "  gaps --collection C | ITEMKEY [...] [--min 2] [--limit N]",
       "                              works cited by several of these papers that are not in your library",
+      "  whats-new [--since YYYY-MM-DD] [--limit N]",
+      "                              run the recorded searches again, for works published since",
+      "Your notes (in this folder; no Zotero needed):",
+      "  extraction-table            notes/extraction.csv from the papers' \"Data extraction\" sections",
+      "  prisma                      notes/prisma.svg (PRISMA flow diagram) from the counts in search_log.md",
       "  fetch-oa ITEMKEY-or-DOI [...]",
       "                              save legal open-access PDFs into pdfs/",
       "Changing your library (preview first; writes only with --yes):",
@@ -1252,6 +1491,9 @@ var ZoteroCore = (function () {
       case "references": return cmdReferences(io, rest);
       case "gaps": return cmdGaps(io, rest);
       case "retractions": return cmdRetractions(io, rest);
+      case "whats-new": return cmdWhatsNew(io, rest);
+      case "extraction-table": return cmdExtractionTable(io);
+      case "prisma": return cmdPrisma(io);
       case "highlights": return cmdHighlights(io, rest);
       case "fulltext": return cmdFulltext(io, rest);
       case "setup-libraries": return setupLibraries(io);
