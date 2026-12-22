@@ -1,72 +1,70 @@
 # CLAUDE.md: Literature review project
 
-This file is the hand-off for every Claude session in this folder. Read it first, then `notes/00_project_brief.md`.
+This file is the hand-off for every Claude session in this folder. Read it first, then `notes/STATUS.md` (where the work stands) and `notes/00_project_brief.md` (the question, scope and source rules).
 
-## 1. Project (filled in at the start; see section 6)
+If the brief is still the blank template, use the **start-review** skill before anything else.
 
-Read `notes/00_project_brief.md` for the research question, audience, scope and source rules. If that file is still the blank template, do the first-run interview in section 6 before anything else.
+## 1. Skills (the workflows)
 
-## 2. Zotero access
+| Skill | When |
+|---|---|
+| start-review | New project: connection check, interview, type of review, brief, search plan. |
+| find-papers | Searching (OpenAlex), following citations, checking the library, adding papers. |
+| screen | Applying inclusion criteria with recorded reasons; PRISMA counts (scoping and systematic reviews). |
+| read-paper | Finding PDFs, reading in full, the per-paper note, the reading status. |
+| synthesize | Writing the synthesis with `[@ITEMKEY]` citations, and checking them. |
+| cite-and-export | Reference lists in a style, BibTeX/RIS, a Word version. |
+| update-template | Updating this folder to a newer version of the template. |
 
-The literature lives in the user's own Zotero library. Use the helper for this computer, from the project root (both have the same commands and messages):
+## 2. The Zotero helper
+
+The literature lives in the user's own Zotero library. Use the helper for this computer, from the project root (both have the same commands and messages; a download contains only one):
 - **Windows:** `.\zotero.cmd <command>` (PowerShell), or `./zotero.cmd <command>` in Git Bash.
 - **Mac:** `./zotero.sh <command>`.
 
-Use whichever exists in this folder (a download for one system contains only that helper).
+In the skills, `zotero <command>` means whichever of these exists. `zotero help` lists every command. `--collection` and `--parent` take a collection's key or its name.
 
-| Command | What it does |
+| Reads (no approval needed) | Writes (preview first; only with `--yes`) |
 |---|---|
-| `test` | Check the connection (read only). |
-| `collections` | List collections and their keys. |
-| `list [--collection KEY] [--tag NAME]` | List items. |
-| `has DOI [DOI ...]` | Say which DOIs are already in the library. |
-| `add-doi DOI [DOI ...] [--collection KEY] [--yes]` | Look up on Crossref and preview; adds only with `--yes`. Handles journal articles, book chapters, conference papers, preprints and books; anything else is added by hand in Zotero. |
-| `file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]` | Put items that are already in the library into a collection (keeps their other collections, makes no copies). Preview unless `--yes`. Use this, not `add-doi`, for papers already in the library (also those without a DOI); item keys come from `list` or `has`. |
-| `tag ITEMKEY tag [tag ...] [--yes]` | Add tags (never removes). Preview unless `--yes`. |
+| `test`, `collections`, `list [--collection C] [--tag T]` | `add-doi DOI ... [--collection C]`: new papers, checked on Crossref |
+| `has DOI-or-title ...`: already in the library? | `file KEY ... --collection C`: papers already in the library into a collection |
+| `search WORDS ...`, `cited-by DOI`, `references DOI` (OpenAlex) | `tag KEY tag ...`: add tags (never removes) |
+| `pdf KEY ...`: where the PDF is | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
+| `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `new-collection NAME [--parent C]` |
+| `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | |
+| `check FILE`: the `[@ITEMKEY]` citations in a note | |
 
-**Key handling (strict)**
-- The API key is stored on the user's computer (Windows: encrypted in `~/.zotero-claude/`; Mac: in the Keychain, item `zotero-claude`) and read by the helper. You never need it.
-- Never ask the user to paste the key into chat. Never try to read, print, search for or copy the key: not the key file, not the Keychain item
-  (no `security` commands), and never run the helper's scripts directly (`zotero.ps1`, `zotero-mac.js`), only through `zotero.cmd` / `zotero.sh`.
-- If `test` says no key or no library is set, tell the user to **double-click `setup-windows.bat`** (Windows) or **`setup-mac.command`** (Mac) in this folder, then try again.
-  On a Mac, if `setup-mac.command` will not open the first time, they right-click it and choose Open.
+The helper keeps a local index of the library in `.zotero-cache.json` (updated on every use; safe to delete).
+
+**Keys (strict)**
+- The Zotero key (and the optional OpenAlex key) are stored on the user's computer (Windows: encrypted in `~/.zotero-claude/`; Mac: in the Keychain, service `zotero-claude`) and read by the helper. You never need them.
+- Never ask the user to paste a key into chat. Never try to read, print, search for or copy a key: not the key files, not the Keychain items (no `security` commands), and never run the helper's scripts directly (`zotero.ps1`, `zotero-mac.js`, `zotero-core.js`), only through `zotero.cmd` / `zotero.sh`. Never edit the helper's files to change what they send or where.
+- If the helper says no key or no library is set, tell the user to **double-click `setup-windows.bat`** (Windows) or **`setup-mac.command`** (Mac; the first time: right-click it, Open), then try again. The same for adding an OpenAlex key.
 - If the helper reports HTTP 403 (blocked), stop and say so. Do not look for a workaround. Offer to work from a Zotero export file (CSL JSON or BibTeX) the user saves into this folder.
-- There is no delete command. Never delete or edit existing Zotero items by any other route.
+- There is no delete command. Never delete or edit Zotero items by any other route.
 
 **Writing to Zotero**
-- Write only when the user asks for a specific change. First show the preview (run without `--yes`), get a clear yes, then repeat with `--yes`.
-- After writing, run `has` or `list` to confirm the items are there.
-- Pick the collection from `collections`; ask if unsure which one.
+- Write only when the user asks for a specific change. Run the command without `--yes` (a preview), show it, get a clear yes, then repeat with `--yes`. Afterwards confirm with `has` or `list`.
+- If the project's key is read-only, the preview says so and gives the manual route (for `add-doi`: a DOI list for Zotero's magic wand). Pass that on; do not retry with `--yes`.
 
 ## 3. Literature rules
 
-- **Never fabricate citations.** Before adding a paper, check title, authors, journal, volume, pages and DOI against Crossref or the publisher page. `add-doi` does the Crossref check; still compare it with what the user expects.
-- **Mark what has been read, using Zotero tags:**
+- **Never fabricate citations.** Every paper comes from a real record (OpenAlex, Crossref, the publisher, or the user's library). Do not complete or "correct" a citation from memory. `add-doi` checks Crossref; still compare its preview with what the user expects.
+- **Reading status, as Zotero tags** (set with `status`):
   - `read-full` = the full text was read.
   - `abstract-only` = only the abstract or publisher page was seen.
-  - `to-pull` = paywalled or not yet obtained.
-- **Never summarize a paper from its abstract as if it had been read.** If you only have the abstract, say so and tag it `abstract-only`.
-- **Paywalled papers:** you cannot open them and must never ask for the user's university login. Add the citation with the tag `to-pull`. The user downloads the PDF through their own library into `pdfs/`; then you read it and re-tag it `read-full`.
-- **Source rules** (date cutoff, what counts as filling a gap) come from the brief. Follow them exactly.
-- Give each claim with its evidence and say what it means for the question being asked.
+  - `to-pull` = the PDF still has to be obtained.
+- **Never summarise a paper from its abstract as if it had been read.** Say so and use `abstract-only`.
+- **Paywalled papers:** you cannot open them and must never ask for the user's university login. `fetch-oa` finds legal open-access copies only. Otherwise the user downloads the PDF into `pdfs/`; then you read it.
+- **Cite as `[@ITEMKEY]`** in every note and draft, and run `check FILE` before calling a draft done.
+- **Source rules** and inclusion criteria come from the brief. Follow them exactly; propose changes instead of bending them.
+- Give each claim with its evidence and what it means for the question.
 
 ## 4. Working rules
 
-- Do not modify, move or delete existing files in this folder unless asked. Write new notes as new numbered files (`notes/01_...`, `notes/02_...`). Keep older versions and say which file is current.
-- Record open questions for the user at the end of the working file instead of guessing.
-- Privacy: do not send the user's name, email, institution or project details to outside services. If a service wants contact details, use a generic client name or ask the user.
+- Do not modify, move or delete existing files in this folder unless asked. New versions of drafts are new numbered files (`notes/03_synthesis.md`, then `notes/04_...`); keep the old ones. Files kept up to date in place: `notes/STATUS.md`, `notes/papers/ITEMKEY.md`, `notes/search_log.md`, `notes/screening.md`.
+- **At the end of each working session, update `notes/STATUS.md`**: date, stage, current files, numbers, next steps, what is waiting on the user, open questions.
+- Record open questions for the user instead of guessing.
+- Privacy: do not send the user's name, email, institution or project details to outside services. If a service (OpenAlex included) asks for contact details, an email or a key, do not supply or request them; the user adds an OpenAlex key only through setup.
 - When the user says "read in full", read only the papers named.
-
-## 5. Suggested workflow
-
-1. **Brief** (`notes/00_project_brief.md`): question, scope, audience, source rules.
-2. **Search plan** (`notes/01_search_plan.md`): themes, search terms, where to look.
-3. **Candidates** (`notes/02_candidates.md`): papers worth considering, each with a one-line reason. Use `has` to see what is already in the library.
-4. **Verify and add**: check each citation, preview, get the user's approval, add with `--collection`.
-5. **Pull**: list `to-pull` items for the user to download into `pdfs/`.
-6. **Read and tag**: read the PDFs; tag `read-full`.
-7. **Synthesis** (`notes/03_synthesis.md`): what the literature says, gaps, open questions.
-
-## 6. First run
-
-If `notes/00_project_brief.md` is blank: run `.\zotero.cmd test` (Mac: `./zotero.sh test`); then interview the user, a few questions at a time: research question, who will read the result, scope (what is in and out), date or quality limits for sources, which Zotero collections to use, and what the user already knows. Write the answers into the brief and confirm it with them.
+- `notes/`, `pdfs/`, `zotero.json` and the index are private and excluded from git (only the blank brief and status templates are tracked).

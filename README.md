@@ -4,13 +4,23 @@ Work on a literature review by talking to Claude in VS Code, with your papers ke
 
 Works on **Windows** and **Mac**, with nothing else to install.
 
-**Your key stays on your computer.** You type it once, hidden. It is stored encrypted for your Windows account, or in your Mac's Keychain. Claude runs commands that use it but never sees it, and cannot delete anything in Zotero. It adds papers only after you approve a preview.
+**Your key stays on your computer.** You type it once, hidden. It is stored encrypted for your Windows account, or in your Mac's Keychain. Claude runs commands that use it but never sees it, and cannot delete anything in Zotero. It changes your library only after you approve a preview.
+
+| Claude can | Claude cannot |
+|---|---|
+| Search for papers (OpenAlex) and follow their citations | Open paywalled papers or use your university login |
+| Check what is already in your library, by DOI or title | Delete or edit papers already in Zotero |
+| Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
+| Put papers into collections, create collections, set reading status | Search Web of Science, Scopus or other subscription databases |
+| Find your PDFs, download legal open-access copies, read them | See your Zotero key |
+| Write notes and a synthesis, check every citation, make reference lists in any style | Guarantee a complete systematic search on its own |
 
 ## Set up
 
 **1. Install the tools** (skip what you have)
 - VS Code: <https://code.visualstudio.com>
 - In VS Code, open Extensions (Ctrl+Shift+X; Mac: Cmd+Shift+X), search **Claude Code**, install it, and sign in.
+- Zotero (desktop): <https://www.zotero.org/download>, signed in and syncing, so your PDFs are on this computer.
 
 **2. Get this folder**
 - Unzip it somewhere you'll find it (for example Documents). Don't work from inside the zip. (Download the Windows or the Mac version, whichever you use.)
@@ -28,7 +38,8 @@ Works on **Windows** and **Mac**, with nothing else to install.
   If Windows shows a blue "protected your PC" box, click **More info → Run anyway**.
 - **Mac:** in Finder, **double-click `setup-mac.command`**. If the Mac says it can't be opened, right-click it, choose **Open**, then **Open** again.
   The Mac asks twice for "password data": paste the key each time and press Enter (nothing shows as you paste; that's normal).
-- Choose your library from the list. Done.
+- Choose your library from the list.
+- **Optional:** setup then offers to save an **OpenAlex key** (free, at <https://openalex.org/settings/api>). Without one, everyone on your network shares about 100 paper searches a day; with one you get about 1,000. You can skip this and add it later by running setup again.
 
 **5. Start**
 - In VS Code, open the Claude panel and type: **Start a literature review with me.**
@@ -36,23 +47,43 @@ Works on **Windows** and **Mac**, with nothing else to install.
 
 ## Using it
 
-Try things like:
-- *"List my Zotero collections."*
-- *"Which of these papers are already in my library? [paste DOIs or citations]"*
-- *"Find recent papers on X, check the citations, and show me what you'd add. Don't add anything yet."*
-- *"Add those to the collection called Y."* (new papers, or ones already in your library)
+An example session:
 
-**You'll see a permission prompt before Claude adds, files or tags anything in Zotero.** Read the preview first. Claude never deletes.
+> **You:** Find recent work on hope as a political emotion, 2015 onwards.
+> **Claude:** *(searches OpenAlex, lists 20 papers, marks 3 you already have, writes the rest to `notes/02_candidates.md` with a reason for each)*
+> **You:** Add numbers 2, 5 and 9 to my "Hope" collection.
+> **Claude:** *(shows a preview of the three records from Crossref)* Shall I add them? *(you get a permission prompt; you approve)*
+> **You:** Read the first one in full.
+> **Claude:** *(downloads the open-access PDF, reads it, writes `notes/papers/KEY.md`, marks it read-full)*
+> **You:** Draft the section on hope and protest.
+> **Claude:** *(writes `notes/03_synthesis.md` with a citation for every claim, checks them all against your library, and tells you which rest on papers not yet read)*
+> **You:** Give me the references in APA.
 
-**Paywalled papers:** Claude can add the citation, but can't open the paper. Download the PDF through your library, save it in the `pdfs` folder, and ask Claude to read it. Never give Claude your university login.
+Other things to try:
+- *"Which of these papers are already in my library? [paste DOIs or titles]"*
+- *"What does Lindroth (2019) cite, and who cites it?"*
+- *"Where are the PDFs for my 'to-pull' papers?"*
+- *"Make a BibTeX file of my Hope collection."*
+- *"Where were we?"* (Claude keeps `notes/STATUS.md` up to date at the end of each session.)
+
+**You'll see a permission prompt before Claude changes anything in Zotero.** Read the preview first. Claude never deletes.
+
+**Paywalled papers:** Claude adds the citation and marks it `to-pull`. Download the PDF through your library into the `pdfs` folder and ask Claude to read it. Never give Claude your university login.
+
+**Your notes stay private.** `notes/`, `pdfs/` and your settings are excluded from git, so they are not published if you put this folder on GitHub (only the blank brief and status templates are). Back them up yourself (for example in a cloud folder).
+
+**Updating:** the version is in `VERSION`. To update, download the newer version, unzip it outside this folder and ask Claude: *"Update the template from [folder]."* Your notes, PDFs and settings are kept.
 
 ## If something goes wrong
 
 | What you see | What to do |
 |---|---|
 | "No Zotero key found" | Double-click `setup-windows.bat` (Mac: `setup-mac.command`) again. |
-| "Zotero cannot find that library" | Your key lacks permission for that group. Edit it at zotero.org/settings/keys, then run setup again. |
+| "Zotero cannot find that library" | Your key lacks permission for that group. Edit it at <https://www.zotero.org/settings/keys>, then run setup again. |
+| "This project's Zotero key can only read" | Add the papers yourself (Claude gives you the list for Zotero's magic wand), or give the key write access at <https://www.zotero.org/settings/keys> and run setup again. |
 | "not allowed" / "blocked" | Your network may block Zotero's web address. Export your library from Zotero (File → Export Library → CSL JSON) into this folder and tell Claude. |
-| Key leaked or lost | Delete it at zotero.org/settings/keys, make a new one, run setup again. |
+| "OpenAlex's free daily allowance is used up" | Add a free OpenAlex key by running setup again, or wait until tomorrow. |
+| "NOT SYNCED" for a PDF | Open Zotero and let it sync. If your Zotero data is in an unusual folder, tell Claude where (Zotero: Settings → Advanced → Files and Folders). |
+| Key leaked or lost | Delete it at <https://www.zotero.org/settings/keys>, make a new one, run setup again. |
 | Changed computer or user account | Run setup again. The saved key only works for the account that saved it. |
 | Mac: "zotero.sh: permission denied" | Double-click `setup-mac.command` once (it fixes this), or ask Claude to run `chmod +x zotero.sh setup-mac.command`. |

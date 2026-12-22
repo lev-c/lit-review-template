@@ -1,22 +1,27 @@
 // zotero-mac.js - the Zotero helper on a Mac. Started by ./zotero.sh with macOS's built-in JavaScript for Automation:
 //   osascript -l JavaScript tools/zotero-mac.js <project folder> <command> [arguments]
 // The logic is in tools/zotero-core.js; this file only connects it to the Mac:
-//   * web requests with /usr/bin/curl;
-//   * the key is read from the Keychain by /usr/bin/security and handed to curl through a pipe (never on a command
+//   * web requests and downloads with /usr/bin/curl;
+//   * the keys are read from the Keychain by /usr/bin/security and handed to curl through a pipe (never on a command
 //     line, never printed, never stored in a variable here);
-//   * the project's library choice is in zotero.json.
+//   * the project's library choice is in zotero.json; files are read and written only inside the project folder
+//     (and Zotero's own storage folder is only checked for existence).
 // Nothing else needs to be installed.
 
 ObjC.import("Foundation");
 ObjC.import("stdlib");
 
-var SERVICE = "zotero-claude", ACCOUNT = "zotero-api-key";
+var SERVICE = "zotero-claude";
+var KEYS = {   // kind -> Keychain account and the request header that carries the key
+  zotero: { account: "zotero-api-key", header: "Zotero-API-Key: " },
+  openalex: { account: "openalex-api-key", header: "Authorization: Bearer " },
+};
 var app = Application.currentApplication();
 app.includeStandardAdditions = true;
 
 function readText(path) {
   var s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
-  return s.isNil() ? null : s.js;
+  return s.isNil() ? null : s.js.replace(/^\uFEFF/, "");
 }
 function writeText(path, text) {
   $(text).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
@@ -33,9 +38,14 @@ function tempDir() {
   return workDir;
 }
 
-function hasKey() {
-  try { sh("/usr/bin/security find-generic-password -s " + quote(SERVICE) + " -a " + quote(ACCOUNT) + " >/dev/null 2>&1"); return true; }
-  catch (e) { return false; }
+var keyKnown = {};
+function hasKey(kind) {
+  if (!KEYS[kind]) return false;
+  if (!keyKnown.hasOwnProperty(kind)) {
+    try { sh("/usr/bin/security find-generic-password -s " + quote(SERVICE) + " -a " + quote(KEYS[kind].account) + " >/dev/null 2>&1"); keyKnown[kind] = true; }
+    catch (e) { keyKnown[kind] = false; }
+  }
+  return keyKnown[kind];
 }
 
 // One web request. Never throws: status 0 means no connection.
@@ -52,11 +62,11 @@ function http(method, url, opt) {
   }
   parts.push(quote(url));
   var command = parts.join(" ");
-  if (opt.auth) {
+  if (opt.auth && KEYS[opt.auth]) {
     // The key goes from the Keychain straight into curl's configuration (read from the pipe), so it never
     // appears in a command line or in this script's memory.
-    command = "/usr/bin/security find-generic-password -s " + quote(SERVICE) + " -a " + quote(ACCOUNT) + " -w" +
-      " | /usr/bin/sed -e 's/[[:space:]]//g' -e 's/.*/header = \"Zotero-API-Key: &\"/' | " + command + " --config -";
+    command = "/usr/bin/security find-generic-password -s " + quote(SERVICE) + " -a " + quote(KEYS[opt.auth].account) + " -w" +
+      " | /usr/bin/sed -e 's/[[:space:]]//g' -e 's/.*/header = \"" + KEYS[opt.auth].header + "&\"/' | " + command + " --config -";
   }
   var code;
   try { code = parseInt(sh(command), 10) || 0; } catch (e) { return { status: 0, headers: {}, text: "" }; }
@@ -73,6 +83,7 @@ function run(argv) {
   var root = argv[0], command = argv[1] || "help", rest = argv.slice(2);
   var stdout = $.NSFileHandle.fileHandleWithStandardOutput, stderr = $.NSFileHandle.fileHandleWithStandardError;
   var exitCode = 0;
+  function inProject(rel) { return rel.charAt(0) === "/" ? rel : root + "/" + rel; }
   try {
     var source = readText(root + "/tools/zotero-core.js");
     if (source === null) throw new Error("tools/zotero-core.js is missing.");
@@ -80,10 +91,31 @@ function run(argv) {
     var configPath = root + "/zotero.json";
     var io = {
       http: http,
+      // Saves a download into the project; keeps it only if it really is a PDF.
+      download: function (url, rel) {
+        var dest = inProject(rel), status = 0;
+        try {
+          sh("/bin/mkdir -p " + quote(dest.replace(/\/[^\/]*$/, "")));
+          status = parseInt(sh("/usr/bin/curl -sS -L --max-time 120 -o " + quote(dest) + " -w '%{http_code}' " + quote(url)), 10) || 0;
+        } catch (e) { status = 0; }
+        var isPdf = false;
+        try { isPdf = status > 0 && status < 400 && sh("/usr/bin/head -c 4 " + quote(dest)) === "%PDF"; } catch (e) { isPdf = false; }
+        if (!isPdf) { try { sh("/bin/rm -f " + quote(dest)); } catch (e) { /* nothing to remove */ } }
+        return { status: status, isPdf: isPdf };
+      },
       out: function (line) { writeTo(stdout, line + "\n"); },
       readConfig: function () { var t = readText(configPath); return t ? JSON.parse(t) : null; },
       writeConfig: function (obj) { writeText(configPath, JSON.stringify(obj, null, 2) + "\n"); },
+      readFile: function (rel) { return readText(inProject(rel)); },
+      writeFile: function (rel, text) { writeText(inProject(rel), text); },
+      fileExists: function (path) { return !!$.NSFileManager.defaultManager.fileExistsAtPath(path); },
+      listDir: function (rel) {
+        var names = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(inProject(rel), null);
+        return names.isNil() ? [] : names.js.map(function (s) { return ObjC.unwrap(s); });
+      },
+      home: $.NSHomeDirectory().js,
       hasKey: hasKey,
+      sleep: function (seconds) { sh("/bin/sleep " + Math.max(0, Math.floor(seconds))); },
       cmd: "./zotero.sh",
       setupHint: "Double-click setup-mac.command",
     };

@@ -3,11 +3,16 @@
 # Safety design
 #   * You type your API key ONCE, hidden, by double-clicking setup-windows.bat.
 #     It is stored encrypted with Windows' own protection (DPAPI): only your
-#     Windows user account on this computer can decrypt it.
+#     Windows user account on this computer can decrypt it. The same goes for
+#     the optional OpenAlex key.
 #   * Claude only runs commands like  .\zotero.cmd collections .  It never sees
 #     the key and this script never prints it.
-#   * Reading is always allowed. Anything that writes (add-doi, tag) shows a
-#     preview and writes only when you add --yes. There is NO delete command.
+#   * Reading is always allowed. Anything that writes (add-doi, file, tag,
+#     status, new-collection) shows a preview and writes only when you add
+#     --yes. There is NO delete command.
+#
+# The Mac helper (tools/zotero-core.js) does the same: keep the two in step
+# (same commands, same messages). The developer's tests compare their output.
 #
 # Needs only Windows PowerShell 5.1 (already on Windows 10 and 11).
 # Run  .\zotero.cmd help  for the command list.
@@ -15,47 +20,166 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::Expect100Continue = $false
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$Api      = 'https://api.zotero.org'
-$Root     = Split-Path -Parent $PSScriptRoot
-$ProjCfg  = Join-Path $Root 'zotero.json'
-$KeyDir   = Join-Path $env:USERPROFILE '.zotero-claude'
-$KeyFile  = Join-Path $KeyDir 'key.dat'
+$ZoteroApi   = 'https://api.zotero.org'
+$OpenAlexApi = 'https://api.openalex.org'
+$CrossrefApi = 'https://api.crossref.org'
+$Root      = Split-Path -Parent $PSScriptRoot
+$ProjCfg   = Join-Path $Root 'zotero.json'
+$CacheName = '.zotero-cache.json'
+$KeyDir    = Join-Path $env:USERPROFILE '.zotero-claude'
+$KeyFile   = Join-Path $KeyDir 'key.dat'
+$OaKeyFile = Join-Path $KeyDir 'openalex.dat'
+$Utf8      = New-Object Text.UTF8Encoding $false
+
+$StatusTags   = @('read-full', 'abstract-only', 'to-pull')
+$KeyChars     = '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ'
+$WorkFields   = 'id,doi,display_name,publication_year,authorships,primary_location,cited_by_count,open_access,type'
+$ValueOptions = @('--collection', '--tag', '--parent', '--style', '--format', '--from', '--to', '--type', '--limit', '--sort')
+$ReadOnlyNote = 'Note: this project''s Zotero key can only read, so --yes will not work. Make the change by hand in Zotero, ' +
+    'or give the key write access at https://www.zotero.org/settings/keys and run setup again.'
+$OaBudget = 'OpenAlex''s free daily allowance is used up (without a key it is shared by everyone on this network). ' +
+    'Get a free OpenAlex key at https://openalex.org/settings/api and add it by running setup again, or try again tomorrow.'
 
 $Command = if ($args.Count -gt 0) { [string]$args[0] } else { 'help' }
 $Rest    = @(if ($args.Count -gt 1) { $args[1..($args.Count - 1)] | ForEach-Object { [string]$_ } })
 
 # ---------------------------------------------------------------- helpers
 function Die([string]$Msg) { [Console]::Error.WriteLine($Msg); exit 1 }
-
-function Get-Opt([string]$Name) {
-    $i = [array]::IndexOf($Rest, $Name)
-    if ($i -ge 0 -and $i + 1 -lt $Rest.Count) { return $Rest[$i + 1] }
-    return $null
+function Say([string]$Line) { Write-Host $Line }
+function Enc([string]$s) {
+    # URL encoding (RFC 3986), the same as the Mac helper.
+    $e = [uri]::EscapeDataString($s)
+    foreach ($c in @('!', "'", '(', ')', '*')) { $e = $e.Replace($c, '%' + ([int][char]$c).ToString('X2')) }
+    return $e
 }
-function Has-Flag([string]$Name) { return ($Rest -contains $Name) }
-
-function Get-Key {
-    if ($env:ZOTERO_API_KEY) { return $env:ZOTERO_API_KEY.Trim() }
-    if (Test-Path $KeyFile) {
-        try {
-            $sec = (Get-Content $KeyFile -Raw).Trim() | ConvertTo-SecureString
-            $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-            try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }
-            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
-        } catch { Die 'The saved key could not be read (it only works for the Windows account that saved it). Double-click setup-windows.bat again.' }
-    }
-    Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).'
+function Sort-Ordinal($Strings) {
+    $a = [string[]]@($Strings)
+    [Array]::Sort([Array]$a, [Collections.IComparer][StringComparer]::Ordinal)
+    return ,$a
 }
+function In-Project([string]$Rel) {
+    if ([IO.Path]::IsPathRooted($Rel)) { return $Rel }
+    return (Join-Path $Root $Rel)
+}
+function Read-TextFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    return [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+}
+function Write-TextFile([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $Utf8) }
 
+function Read-Config {
+    $t = Read-TextFile $ProjCfg
+    if (-not $t) { return $null }
+    return ($t | ConvertFrom-Json)
+}
 function Get-Library {
     if ($env:ZOTERO_LIBRARY) { return $env:ZOTERO_LIBRARY.Trim() }
-    if (Test-Path $ProjCfg) {
-        $lib = (Get-Content $ProjCfg -Raw -Encoding UTF8 | ConvertFrom-Json).library
-        if ($lib) { return $lib }
-    }
+    $cfg = Read-Config
+    if ($cfg -and $cfg.library) { return [string]$cfg.library }
     Die 'No library chosen for this project. Double-click setup-windows.bat.'
+}
+function Test-ReadOnly { $cfg = Read-Config; return ($cfg -and ($cfg.write -is [bool]) -and -not $cfg.write) }
+function Assert-Write {
+    if (Test-ReadOnly) {
+        Die ('This project''s Zotero key can only read, so nothing was changed. Make the change by hand in Zotero, ' +
+            'or give the key write access at https://www.zotero.org/settings/keys and run setup again.')
+    }
+}
+
+# ---------------------------------------------------------------- keys (never printed)
+function Read-SavedKey([string]$File, [string]$What) {
+    try {
+        $sec = (Get-Content $File -Raw).Trim() | ConvertTo-SecureString
+        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+    } catch { Die "The saved $What key could not be read (it only works for the Windows account that saved it). Double-click setup-windows.bat again." }
+}
+function Save-Key([string]$File, [string]$Key) {
+    New-Item -ItemType Directory -Force -Path $KeyDir | Out-Null
+    ConvertTo-SecureString $Key -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -Path $File
+}
+$script:KeyCache = @{}
+function Get-Key([string]$Kind = 'zotero') {
+    if ($script:KeyCache.ContainsKey($Kind)) { return $script:KeyCache[$Kind] }
+    $k = $null
+    if ($Kind -eq 'zotero') {
+        if ($env:ZOTERO_API_KEY) { $k = $env:ZOTERO_API_KEY.Trim() }
+        elseif (Test-Path $KeyFile) { $k = Read-SavedKey $KeyFile 'Zotero' }
+        else { Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).' }
+    } else {
+        if ($env:OPENALEX_API_KEY) { $k = $env:OPENALEX_API_KEY.Trim() }
+        elseif (Test-Path $OaKeyFile) { $k = Read-SavedKey $OaKeyFile 'OpenAlex' }
+    }
+    $script:KeyCache[$Kind] = $k
+    return $k
+}
+function Has-Key([string]$Kind) {
+    if ($Kind -eq 'zotero') { return ([bool]$env:ZOTERO_API_KEY -or (Test-Path $KeyFile)) }
+    return ([bool]$env:OPENALEX_API_KEY -or (Test-Path $OaKeyFile))
+}
+
+# ---------------------------------------------------------------- web
+# One web request. Never stops the script: Status 0 means no connection. Headers have lower-case names.
+function Invoke-Http([string]$Method, [string]$Url, [string]$Auth, [hashtable]$Headers = @{}, [string]$Body = $null) {
+    $resp = $null
+    try {
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.Method = $Method; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
+        $req.UserAgent = 'zotero-claude-helper'
+        if ($Auth -eq 'zotero') { $req.Headers.Add('Zotero-API-Key', (Get-Key 'zotero')) }
+        elseif ($Auth -eq 'openalex') { $req.Headers.Add('Authorization', 'Bearer ' + (Get-Key 'openalex')) }
+        foreach ($k in $Headers.Keys) {
+            if ($k -eq 'Content-Type') { $req.ContentType = $Headers[$k] } else { $req.Headers.Add($k, $Headers[$k]) }
+        }
+        if ($null -ne $Body -and $Body -ne '') {
+            $bytes = $Utf8.GetBytes($Body)
+            $req.ContentLength = $bytes.Length
+            $s = $req.GetRequestStream(); $s.Write($bytes, 0, $bytes.Length); $s.Close()
+        }
+        $resp = $req.GetResponse()
+    } catch {
+        $ex = $_.Exception
+        while ($ex -and -not ($ex -is [Net.WebException]) -and $ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex -is [Net.WebException] -and $ex.Response) { $resp = $ex.Response }
+        else { return [pscustomobject]@{ Status = 0; Headers = @{}; Text = '' } }
+    }
+    $h = @{}
+    foreach ($name in $resp.Headers.AllKeys) { $h[$name.ToLower()] = $resp.Headers[$name] }
+    $ms = New-Object IO.MemoryStream
+    try { $resp.GetResponseStream().CopyTo($ms) } catch { }
+    $status = [int]$resp.StatusCode
+    $resp.Close()
+    return [pscustomobject]@{ Status = $status; Headers = $h; Text = [Text.Encoding]::UTF8.GetString($ms.ToArray()) }
+}
+
+# Saves a download into the project; keeps it only if it really is a PDF.
+function Save-Download([string]$Url, [string]$Rel) {
+    $dest = In-Project $Rel
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+    $status = 0
+    try {
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.Timeout = 120000; $req.ReadWriteTimeout = 120000; $req.UserAgent = 'zotero-claude-helper'
+        $resp = $req.GetResponse()
+        $status = [int]$resp.StatusCode
+        $fs = [IO.File]::Create($dest)
+        try { $resp.GetResponseStream().CopyTo($fs) } finally { $fs.Close(); $resp.Close() }
+    } catch {
+        $ex = $_.Exception
+        while ($ex -and -not ($ex -is [Net.WebException]) -and $ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex -is [Net.WebException] -and $ex.Response) { $status = [int]$ex.Response.StatusCode; $ex.Response.Close() } else { $status = 0 }
+    }
+    $isPdf = $false
+    if ($status -gt 0 -and $status -lt 400 -and (Test-Path -LiteralPath $dest)) {
+        $fs = [IO.File]::OpenRead($dest)
+        try { $buf = New-Object byte[] 4; $n = $fs.Read($buf, 0, 4); $isPdf = ($n -eq 4 -and [Text.Encoding]::ASCII.GetString($buf) -ceq '%PDF') } finally { $fs.Close() }
+    }
+    if (-not $isPdf -and (Test-Path -LiteralPath $dest)) { Remove-Item -LiteralPath $dest -Force }
+    return [pscustomobject]@{ Status = $status; IsPdf = $isPdf }
 }
 
 function Explain-Status([int]$Code) {
@@ -69,199 +193,168 @@ function Explain-Status([int]$Code) {
     }
 }
 
-# Calls the Zotero API. Returns Status, Headers and Data (parsed JSON).
+# Calls the Zotero API. Returns Status, Headers and Data (parsed JSON, or the text with -Text).
+# Waits and retries (twice) when Zotero says there were too many requests.
 function Invoke-Zotero {
-    param([string]$Method, [string]$Path, $Body = $null, [string]$Key = $null, [hashtable]$Extra = @{})
-    if (-not $Key) { $Key = Get-Key }
-    $h = @{ 'Zotero-API-Key' = $Key; 'Zotero-API-Version' = '3' }
+    param([string]$Method, [string]$Path, $Body = $null, [hashtable]$Extra = @{}, [switch]$Raw, [switch]$Text)
+    if (-not (Has-Key 'zotero')) { Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).' }
+    $h = @{ 'Zotero-API-Version' = '3' }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
-    $p = @{ Uri = $Api + $Path; Method = $Method; Headers = $h; UseBasicParsing = $true }
+    $json = $null
     if ($null -ne $Body) {
-        if ($Method -eq 'POST') { $h['Zotero-Write-Token'] = [guid]::NewGuid().ToString('N') }
         $json = ConvertTo-Json -InputObject $Body -Depth 10 -Compress
-        $p.Body = [Text.Encoding]::UTF8.GetBytes($json)
-        $p.ContentType = 'application/json; charset=utf-8'
+        $h['Content-Type'] = 'application/json; charset=utf-8'
+        if ($Method -eq 'POST') { $h['Zotero-Write-Token'] = [guid]::NewGuid().ToString('N') }
     }
-    try { $r = Invoke-WebRequest @p }
-    catch {
-        $code = 0
-        if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-        if ($code -gt 0) { Die ("Zotero error $code. " + (Explain-Status $code)) }
-        Die 'Could not reach api.zotero.org. Check your internet connection (or whether it is blocked here).'
+    $attempt = 0
+    while ($true) {
+        $r = Invoke-Http $Method ($ZoteroApi + $Path) 'zotero' $h $json
+        if ($r.Status -ne 429 -or $attempt -ge 2) { break }
+        $wait = 0
+        if (-not [int]::TryParse([string]$r.Headers['retry-after'], [ref]$wait)) { $wait = 5 }
+        Start-Sleep -Seconds ([Math]::Max(0, [Math]::Min($wait, 30)))
+        $attempt++
     }
-    $text = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+    if ($r.Status -eq 0) { Die 'Could not reach api.zotero.org. Check your internet connection (or whether it is blocked here).' }
+    if ($r.Status -ge 400 -and -not $Raw) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
     $data = $null
-    if ($text) { $data = $text | ConvertFrom-Json }
-    [pscustomobject]@{ Status = [int]$r.StatusCode; Headers = $r.Headers; Data = $data }
+    if ($r.Text -and $r.Status -lt 400) { $data = if ($Text) { $r.Text } else { $r.Text | ConvertFrom-Json } }
+    return [pscustomobject]@{ Status = $r.Status; Headers = $r.Headers; Data = $data }
 }
 
 # Fetches every page (100 at a time) of a list endpoint.
 function Get-All([string]$Lib, [string]$Path) {
-    $all = @(); $start = 0
+    $all = New-Object Collections.ArrayList
+    $start = 0
     while ($true) {
         $sep = if ($Path.Contains('?')) { '&' } else { '?' }
         $r = Invoke-Zotero GET "/$Lib$Path${sep}limit=100&start=$start"
-        if ($r.Data) { $all += @($r.Data) }
+        if ($r.Data) { foreach ($x in @($r.Data)) { [void]$all.Add($x) } }
         $start += 100
-        $total = 0; [int]::TryParse([string]$r.Headers['Total-Results'], [ref]$total) | Out-Null
+        $total = 0; [int]::TryParse([string]$r.Headers['total-results'], [ref]$total) | Out-Null
         if ($start -ge $total) { break }
     }
-    return $all
+    return ,$all.ToArray()
 }
 
 function Norm-Doi([string]$d) {
-    return ($d.Trim() -replace '^(https?://(dx\.)?doi\.org/|doi:)', '').ToLower()
+    return ($d.Trim() -replace '^(https?://(dx\.)?doi\.org/|doi:)', '').ToLowerInvariant()
 }
-
-function Get-LibraryDois([string]$Lib) {
-    $map = @{}
-    foreach ($i in (Get-All $Lib '/items/top')) {
-        if ($i.data.DOI) { $map[(Norm-Doi $i.data.DOI)] = $i.key }
-    }
-    return $map
+# Titles compared without case, accents, punctuation or extra spaces (letters of every script are kept).
+function Norm-Title([string]$t) {
+    $s = ([string]$t).Normalize([Text.NormalizationForm]::FormKD) -creplace '[\u0300-\u036f]', ''
+    return ($s.ToLowerInvariant() -creplace '[^\p{L}\p{N}]+', ' ').Trim()
 }
+function Ascii-Name([string]$s) { return (([string]$s).Normalize([Text.NormalizationForm]::FormKD) -creplace '[^A-Za-z]', '') }
+function Clean-Text($s) { return [Net.WebUtility]::HtmlDecode(([string]$s -replace '<[^>]+>', '')).Replace([string][char]0x2010, '-') }
+function Stop-Text([string]$s) { if ($s -match '[.?!]$') { return $s } else { return "$s." } }   # ends a sentence without doubling its full stop
+function Is-Doi([string]$n) { return ($n -match '^10\.\S+/\S+$') }
 
-# ---------------------------------------------------------------- commands
-function Cmd-Setup {
-    Write-Host ''
-    Write-Host '=== Zotero setup (one time) ===' -ForegroundColor Cyan
-    Write-Host 'Your key is hidden as you type. It is saved encrypted on this computer only.'
-    Write-Host ''
-    Write-Host 'Your Zotero API keys are here (create or edit a key; see README.md, step 3):'
-    Write-Host '    https://www.zotero.org/settings/keys' -ForegroundColor Yellow
-    Write-Host ''
-    $key = $null
-    if ($env:ZOTERO_API_KEY) { $key = $env:ZOTERO_API_KEY.Trim() }
-    elseif (Test-Path $KeyFile) {
-        $ans = Read-Host 'A saved Zotero key was found. Use it again? (Y/n)'
-        if ($ans -notmatch '^[nN]') { $key = Get-Key }
+# ---------------------------------------------------------------- local index of the library (.zotero-cache.json)
+# Keeps the fields the commands need. Updated on every use: Zotero says which items changed (format=versions),
+# and only those are downloaded again.
+function Copy-Tags($Tags) {
+    return ,@(@($Tags) | Where-Object { $null -ne $_ } | ForEach-Object {
+        $o = [ordered]@{ tag = [string]$_.tag }
+        if ($null -ne $_.type) { $o.type = [int]$_.type }
+        $o
+    })
+}
+function Slim($i) {
+    $d = $i.data
+    $c = @($d.creators | Where-Object { $null -ne $_ })
+    $who = ''
+    if ($c.Count -gt 0) { $who = if ($c[0].lastName) { [string]$c[0].lastName } else { [string]$c[0].name } }
+    $yr = if ([string]$d.date -match '\d{4}') { $Matches[0] } else { '' }
+    return [ordered]@{
+        key = [string]$i.key; version = [long]$i.version; itemType = [string]$d.itemType; title = [string]$d.title
+        creator = $who; year = $yr; DOI = [string]$d.DOI
+        collections = @(@($d.collections) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        tags = (Copy-Tags $d.tags)
     }
-    if (-not $key) {
-        Write-Host 'No key yet? Create one on the page shown above.'
-        $sec = Read-Host 'Paste your Zotero API key here' -AsSecureString
-        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-        try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b).Trim() }
-        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
-        if (-not $key) { Die 'Nothing was entered.' }
-    }
-
-    $info = (Invoke-Zotero GET '/keys/current' -Key $key).Data
-    if (-not $info.userID) { Die 'That does not look like a valid Zotero key.' }
-    $uid = $info.userID
-
-    $libs = @()
-    if ($info.access.user.library) {
-        $w = [bool]$info.access.user.write
-        $libs += [pscustomobject]@{ Path = "users/$uid"; Name = 'My personal library'; Write = $w }
-    }
-    $allWrite = $false; $perGroup = @{}
-    if ($info.access.groups) {
-        foreach ($pp in $info.access.groups.PSObject.Properties) {
-            if ($pp.Name -eq 'all') { $allWrite = [bool]$pp.Value.write }
-            else { $perGroup[$pp.Name] = [bool]$pp.Value.write }
-        }
-    }
-    $groups = (Invoke-Zotero GET "/users/$uid/groups" -Key $key).Data
-    $hiddenGroups = 0
-    foreach ($g in @($groups)) {
-        $gid = [string]$g.id
-        $canRead = $false
+}
+function Sync-Cache([string]$Lib) {
+    $path = Join-Path $Root $CacheName
+    $items = @{}
+    $text = Read-TextFile $path
+    if ($text) {
         try {
-            $null = Invoke-WebRequest -UseBasicParsing -Uri "$Api/groups/$gid/items/top?limit=1" `
-                -Headers @{ 'Zotero-API-Key' = $key; 'Zotero-API-Version' = '3' }
-            $canRead = $true
-        } catch { $canRead = $false }
-        if ($canRead) {
-            $w = if ($perGroup.ContainsKey($gid)) { $perGroup[$gid] } else { $allWrite }
-            $libs += [pscustomobject]@{ Path = "groups/$gid"; Name = "Group: $($g.data.name)"; Write = $w }
-        } else { $hiddenGroups++ }
+            $c = $text | ConvertFrom-Json
+            if ($c -and $c.library -ceq $Lib -and $c.items) { foreach ($p in $c.items.PSObject.Properties) { $items[$p.Name] = $p.Value } }
+        } catch { $items = @{} }
     }
-    if ($libs.Count -eq 0) { Die 'This key cannot see any library. Edit the key at https://www.zotero.org/settings/keys and allow library access.' }
-
-    Write-Host ''
-    Write-Host 'Libraries this key can reach:'
-    for ($n = 0; $n -lt $libs.Count; $n++) {
-        $mode = if ($libs[$n].Write) { 'read + write' } else { 'read only' }
-        Write-Host ("  {0}. {1}  ({2})" -f ($n + 1), $libs[$n].Name, $mode)
-    }
-    if ($hiddenGroups -gt 0) {
-        Write-Host ''
-        Write-Host "  Note: $hiddenGroups of your groups are NOT reachable with this key. To use them, edit the key at" -ForegroundColor Yellow
-        Write-Host '  https://www.zotero.org/settings/keys and set that group to Read only or Read/Write, then run setup again.' -ForegroundColor Yellow
-    }
-    Write-Host ''
-    $pick = Read-Host 'Which library is this project for? (type the number)'
-    $idx = 0
-    if (-not [int]::TryParse($pick, [ref]$idx) -or $idx -lt 1 -or $idx -gt $libs.Count) { Die 'Please run setup again and type one of the numbers shown.' }
-    $chosen = $libs[$idx - 1]
-
-    # Save the key (encrypted for this Windows user) unless it came from an environment variable.
-    if (-not $env:ZOTERO_API_KEY) {
-        New-Item -ItemType Directory -Force -Path $KeyDir | Out-Null
-        ConvertTo-SecureString $key -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -Path $KeyFile
-    }
-    @{ library = $chosen.Path; name = $chosen.Name } | ConvertTo-Json | Set-Content -Path $ProjCfg -Encoding UTF8
-
-    $env:ZOTERO_API_KEY = $null
-    $r = Invoke-Zotero GET "/$($chosen.Path)/items/top?limit=1" -Key $key
-    Write-Host ''
-    Write-Host "Done. Connected to: $($chosen.Name) - $($r.Headers['Total-Results']) items." -ForegroundColor Green
-    if (-not $chosen.Write) {
-        Write-Host 'This key is read-only, so Claude can look things up but not add items. That is the safe default.'
-    }
-    Write-Host 'You can now close this window and talk to Claude in VS Code.'
-}
-
-function Cmd-Test {
-    $lib = Get-Library
-    $r = Invoke-Zotero GET "/$lib/items/top?limit=1"
-    Write-Host "OK (HTTP $($r.Status)). Library $lib has $($r.Headers['Total-Results']) top-level items."
-}
-
-function Cmd-Collections {
-    $lib = Get-Library
-    foreach ($c in (Get-All $lib '/collections')) {
-        $sub = if ($c.data.parentCollection) { "  (inside $($c.data.parentCollection))" } else { '' }
-        Write-Host ("{0}  {1}  [{2} items]{3}" -f $c.key, $c.data.name, $c.meta.numItems, $sub)
-    }
-}
-
-function Cmd-List {
-    $lib = Get-Library
-    $coll = Get-Opt '--collection'; $tag = Get-Opt '--tag'
-    $path = if ($coll) { "/collections/$coll/items/top" } else { '/items/top' }
-    if ($tag) { $path += '?tag=' + [uri]::EscapeDataString($tag) }
-    foreach ($i in (Get-All $lib $path)) {
-        $d = $i.data
-        $who = ''
-        if ($d.creators -and $d.creators.Count -gt 0) {
-            $c = $d.creators[0]; $who = if ($c.lastName) { $c.lastName } else { $c.name }
+    if ($items.Count -eq 0) {
+        foreach ($i in (Get-All $Lib '/items/top')) { $items[[string]$i.key] = Slim $i }
+    } else {
+        $v = (Invoke-Zotero GET "/$Lib/items/top?format=versions").Data
+        $order = @(); $vmap = @{}
+        if ($v) { foreach ($p in $v.PSObject.Properties) { $order += $p.Name; $vmap[$p.Name] = [long]$p.Value } }
+        foreach ($k in @($items.Keys)) { if (-not $vmap.ContainsKey($k)) { $items.Remove($k) } }
+        $changed = @($order | Where-Object { -not $items.ContainsKey($_) -or [long]$items[$_].version -ne $vmap[$_] })
+        for ($i = 0; $i -lt $changed.Count; $i += 50) {
+            $batch = $changed[$i..([Math]::Min($i + 50, $changed.Count) - 1)] -join ','
+            foreach ($it in @((Invoke-Zotero GET "/$Lib/items?itemKey=$batch").Data)) {
+                if ($it -and $vmap.ContainsKey([string]$it.key)) { $items[[string]$it.key] = Slim $it }
+            }
         }
-        $yr = if ($d.date -match '\d{4}') { $Matches[0] } else { '' }
-        $t = [string]$d.title; if ($t.Length -gt 90) { $t = $t.Substring(0, 90) }
-        $tags = if ($d.tags) { ' [' + (($d.tags | ForEach-Object { $_.tag }) -join ', ') + ']' } else { '' }
-        Write-Host ("{0}  {1} ({2})  {3}  {4}{5}" -f $i.key, $who, $yr, $t, $d.DOI, $tags)
     }
+    Write-TextFile $path (ConvertTo-Json -InputObject @{ library = $Lib; items = $items } -Depth 6 -Compress)
+    return $items
+}
+function Sorted-Items([hashtable]$Items) {
+    $list = @($Items.Values)
+    if ($list.Count -eq 0) { return ,@() }
+    $keys = [string[]]@($list | ForEach-Object {
+        ([string]$_.creator).ToLowerInvariant() + [char]1 + [string]$_.year + [char]1 + ([string]$_.title).ToLowerInvariant() + [char]1 + [string]$_.key })
+    $arr = [object[]]$list
+    [Array]::Sort([Array]$keys, [Array]$arr, [Collections.IComparer][StringComparer]::Ordinal)
+    return ,$arr
+}
+function Doi-Index([hashtable]$Items) {
+    $m = @{}
+    foreach ($k in $Items.Keys) { if ($Items[$k].DOI) { $m[(Norm-Doi $Items[$k].DOI)] = $k } }
+    return $m
+}
+function Title-Index([hashtable]$Items) {
+    $m = @{}
+    foreach ($k in $Items.Keys) { $t = Norm-Title $Items[$k].title; if ($t -and -not $m.ContainsKey($t)) { $m[$t] = $k } }
+    return $m
+}
+function Item-Label($it) {
+    $t = [string]$it.title; if ($t.Length -gt 70) { $t = $t.Substring(0, 70) }
+    return "$($it.creator) ($($it.year))  $t"
+}
+function Has-Tag($it, [string]$Tag) { return (@(@($it.tags) | ForEach-Object { [string]$_.tag }) -ccontains $Tag) }
+
+# ---------------------------------------------------------------- arguments and collections
+function Parse-Args($List) {
+    $words = New-Object Collections.Generic.List[string]
+    $opts = @{}; $yes = $false
+    for ($i = 0; $i -lt $List.Count; $i++) {
+        if ($ValueOptions -ccontains $List[$i]) { $opts[$List[$i]] = if ($i + 1 -lt $List.Count) { $List[$i + 1] } else { '' }; $i++; continue }
+        if ($List[$i].StartsWith('--')) { if ($List[$i] -ceq '--yes') { $yes = $true }; continue }
+        $words.Add($List[$i])
+    }
+    return [pscustomobject]@{ Words = $words.ToArray(); Opts = $opts; Yes = $yes }
+}
+function Get-Collections([string]$Lib) { return ,(Get-All $Lib '/collections') }
+# Accepts a collection key or its exact name (any case).
+function Resolve-Collection($Cols, [string]$Value) {
+    foreach ($c in $Cols) { if ([string]$c.key -ceq $Value) { return $c } }
+    $byName = @($Cols | Where-Object { ([string]$_.data.name).ToLowerInvariant() -ceq $Value.ToLowerInvariant() })
+    if ($byName.Count -eq 1) { return $byName[0] }
+    if ($byName.Count -gt 1) { Die ("Several collections are named `"$Value`": " + (@($byName | ForEach-Object { $_.key }) -join ', ') + '. Use the key.') }
+    Die "No collection with the key or name `"$Value`" in this library. Run: collections"
 }
 
-function Cmd-Has {
-    if ($Rest.Count -eq 0) { Die 'Usage: has DOI [DOI ...]' }
-    $have = Get-LibraryDois (Get-Library)
-    foreach ($d in $Rest) {
-        $n = Norm-Doi $d
-        if ($have.ContainsKey($n)) { Write-Host "IN LIBRARY $($have[$n])  $d" } else { Write-Host "MISSING      $d" }
-    }
-}
-
+# ---------------------------------------------------------------- Crossref
 function Get-CrossrefItem([string]$Doi) {
-    try {
-        # Encode each part of the DOI but keep the slashes (DOIs can contain # ? ; < > that break a URL).
-        $path = ($Doi -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
-        $r = Invoke-WebRequest -UseBasicParsing -Uri ('https://api.crossref.org/works/' + $path)
-    } catch { Die "Crossref has no record for DOI $Doi. Not adding it." }
-    $m = ([Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json).message
-    $clean = { param($s) [System.Net.WebUtility]::HtmlDecode(([string]$s -replace '<[^>]+>', '')).Replace([string][char]0x2010, '-') }
-    if (-not $m.title) { Die "Crossref's record for DOI $Doi has no title. Not adding it; add it by hand in Zotero." }
+    # Encode each part of the DOI but keep the slashes (DOIs can contain # ? ; < > that break a URL).
+    $path = ($Doi -split '/' | ForEach-Object { Enc $_ }) -join '/'
+    $r = Invoke-Http GET ($CrossrefApi + '/works/' + $path) $null
+    if ($r.Status -ne 200) { Die "Crossref has no record for DOI $Doi. Not adding it." }
+    $m = ($r.Text | ConvertFrom-Json).message
+    if (-not $m.title -or -not @($m.title)[0]) { Die "Crossref's record for DOI $Doi has no title. Not adding it; add it by hand in Zotero." }
     $creators = @()
     foreach ($role in @('author', 'editor')) {
         foreach ($a in @($m.$role)) {
@@ -270,14 +363,14 @@ function Get-CrossrefItem([string]$Doi) {
         }
     }
     $item = [ordered]@{
-        title    = (& $clean @($m.title)[0])
+        title    = (Clean-Text @($m.title)[0])
         creators = $creators
         date     = [string]$m.issued.'date-parts'[0][0]
         DOI      = [string]$m.DOI
         url      = 'https://doi.org/' + $m.DOI
         pages    = ([string]$m.page).Replace('-', [string][char]0x2013)
     }
-    $cont = if ($m.'container-title') { & $clean $m.'container-title'[0] } else { '' }
+    $cont = if ($m.'container-title') { Clean-Text $m.'container-title'[0] } else { '' }
     switch ($m.type) {
         'journal-article' {
             $item.itemType = 'journalArticle'; $item.publicationTitle = $cont
@@ -308,131 +401,636 @@ function Get-CrossrefItem([string]$Doi) {
     return $item
 }
 
-function Cmd-AddDoi {
+# ---------------------------------------------------------------- OpenAlex (search, citations, open-access copies)
+function Invoke-OpenAlex([string]$Path, [switch]$Allow404) {
+    $auth = if (Has-Key 'openalex') { 'openalex' } else { $null }
+    $r = Invoke-Http GET ($OpenAlexApi + $Path) $auth
+    if ($r.Status -eq 0) { Die 'Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).' }
+    if ($r.Status -eq 429) { Die $OaBudget }
+    if ($r.Status -eq 404 -and $Allow404) { return $null }
+    if ($r.Status -ge 400) { Die "OpenAlex error $($r.Status)." }
+    return [pscustomobject]@{ Data = ($r.Text | ConvertFrom-Json); Headers = $r.Headers }
+}
+function Short-Id($id) { return ([string]$id -replace '^https://openalex\.org/', '') }
+function Work-Doi($w) { if ($w.doi) { return (Norm-Doi $w.doi) } else { return '' } }
+function Last-Name($n) { $p = @(([string]$n).Trim() -split '\s+'); return $p[$p.Count - 1] }
+function Format-Work($w, [int]$N, [hashtable]$Dois) {
+    $names = @(@($w.authorships) | Where-Object { $null -ne $_ } | ForEach-Object { Last-Name $_.author.display_name })
+    $authors = if ($names.Count -gt 3) { ($names[0..2] -join ', ') + ' et al.' } else { $names -join ', ' }
+    if (-not $authors) { $authors = '(no author)' }
+    $venue = if ($w.primary_location -and $w.primary_location.source) { [string]$w.primary_location.source.display_name } else { '' }
+    $oa = if ($w.open_access -and $w.open_access.is_oa) { ', open access' } else { '' }
+    $doi = Work-Doi $w
+    $id = if ($doi) { "doi:$doi" } else { 'openalex:' + (Short-Id $w.id) }
+    $inLib = if ($doi -and $Dois.ContainsKey($doi)) { "  [IN LIBRARY $($Dois[$doi])]" } else { '' }
+    $v = if ($venue) { " $venue." } else { '' }
+    return "$N. $authors ($([string]$w.publication_year)). $(Stop-Text (Clean-Text $w.display_name))$v $([string]$w.type), cited $([string]$w.cited_by_count)$oa. $id$inLib"
+}
+function Searches-Left([hashtable]$H) {
+    $left = 0
+    if (-not [int]::TryParse([string]$H['x-ratelimit-remaining'], [ref]$left)) { return '' }
+    return " (OpenAlex searches left today: about $([Math]::Floor($left / 10)))"
+}
+function Get-Limit($A, [int]$Default, [int]$Max) {
+    if (-not $A.Opts.ContainsKey('--limit')) { return $Default }
+    $n = 0
+    if ($A.Opts['--limit'] -match '^[0-9]+$') { [void][int]::TryParse($A.Opts['--limit'], [ref]$n) }
+    if ($n -lt 1 -or $n -gt $Max) { Die "--limit must be a number from 1 to $Max." }
+    return $n
+}
+function Library-DoisIfAvailable {
+    $cfg = Read-Config
+    if (-not $cfg -or -not $cfg.library -or -not (Has-Key 'zotero')) { return @{} }
+    return (Doi-Index (Sync-Cache ([string]$cfg.library)))
+}
+function Work-ByDoi([string]$Doi, [string]$Fields) {
+    $w = Invoke-OpenAlex ('/works/doi:' + (Enc (Norm-Doi $Doi)) + '?select=' + $Fields) -Allow404
+    if (-not $w) { Die "OpenAlex has no record for DOI $(Norm-Doi $Doi)." }
+    return $w.Data
+}
+
+# ---------------------------------------------------------------- commands
+function Cmd-Test {
     $lib = Get-Library
-    $coll = Get-Opt '--collection'; $yes = Has-Flag '--yes'
-    $dois = @()
-    for ($i = 0; $i -lt $Rest.Count; $i++) {
-        if ($Rest[$i] -eq '--collection') { $i++; continue }
-        if ($Rest[$i].StartsWith('--')) { continue }
-        $dois += $Rest[$i]
+    $r = Invoke-Zotero GET "/$lib/items/top?limit=1"
+    Say "OK (HTTP $($r.Status)). Library $lib has $($r.Headers['total-results']) top-level items."
+}
+
+function Cmd-Collections {
+    $lib = Get-Library
+    foreach ($c in (Get-Collections $lib)) {
+        $sub = if ($c.data.parentCollection) { "  (inside $($c.data.parentCollection))" } else { '' }
+        Say ("{0}  {1}  [{2} items]{3}" -f $c.key, $c.data.name, $c.meta.numItems, $sub)
     }
-    if ($dois.Count -eq 0) { Die 'Usage: add-doi DOI [DOI ...] [--collection KEY] [--yes]' }
-    $have = Get-LibraryDois $lib
+}
+
+function Cmd-List {
+    $lib = Get-Library; $a = Parse-Args $Rest
+    $coll = if ($a.Opts['--collection']) { (Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key } else { $null }
+    $tag = if ($a.Opts['--tag']) { $a.Opts['--tag'] } else { $null }
+    foreach ($it in (Sorted-Items (Sync-Cache $lib))) {
+        if ($coll -and -not (@($it.collections) -ccontains $coll)) { continue }
+        if ($tag -and -not (Has-Tag $it $tag)) { continue }
+        $t = [string]$it.title; if ($t.Length -gt 90) { $t = $t.Substring(0, 90) }
+        $names = @(@($it.tags) | ForEach-Object { [string]$_.tag })
+        $tags = if ($names.Count) { ' [' + ($names -join ', ') + ']' } else { '' }
+        Say "$($it.key)  $($it.creator) ($($it.year))  $t  $($it.DOI)$tags"
+    }
+}
+
+# DOIs and titles (for items without a DOI).
+function Cmd-Has {
+    if ($Rest.Count -eq 0) { Die 'Usage: has DOI-or-title [DOI-or-title ...]' }
+    $items = Sync-Cache (Get-Library)
+    $dois = Doi-Index $items; $titles = Title-Index $items
+    $sorted = $null
+    foreach ($q in $Rest) {
+        $n = Norm-Doi $q
+        if (Is-Doi $n) {
+            if ($dois.ContainsKey($n)) { Say "IN LIBRARY $($dois[$n])  $q" } else { Say "MISSING      $q" }
+            continue
+        }
+        $t = Norm-Title $q
+        if ($t -and $titles.ContainsKey($t)) { Say "IN LIBRARY $($titles[$t])  $q"; continue }
+        if ($t.Length -ge 20) {
+            if (-not $sorted) { $sorted = Sorted-Items $items }
+            $similar = $null
+            foreach ($it in $sorted) {
+                $x = Norm-Title $it.title
+                if ($x.Length -ge 20 -and ($x.Contains($t) -or $t.Contains($x))) { $similar = $it; break }
+            }
+            if ($similar) { Say "SIMILAR    $($similar.key)  $q  (library: $($similar.title))"; continue }
+        }
+        Say "MISSING      $q"
+    }
+}
+
+function Cmd-AddDoi {
+    $lib = Get-Library; $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0) { Die 'Usage: add-doi DOI [DOI ...] [--collection KEY-or-name] [--yes]' }
+    $coll = if ($a.Opts['--collection']) { (Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key } else { $null }
+    $items = Sync-Cache $lib
+    $dois = Doi-Index $items; $titles = Title-Index $items
     $plan = @()
-    foreach ($d in $dois) {
+    foreach ($d in $a.Words) {
         $n = Norm-Doi $d
-        if ($have.ContainsKey($n)) {
-            $hint = if ($coll) { "  (to put it in the collection: file $($have[$n]) --collection $coll)" } else { '' }
-            Write-Host "SKIP (already in library, $($have[$n])): $d$hint"; continue
+        if ($dois.ContainsKey($n)) {
+            $hint = if ($coll) { "  (to put it in the collection: file $($dois[$n]) --collection $coll)" } else { '' }
+            Say "SKIP (already in library, $($dois[$n])): $d$hint"; continue
         }
         $it = Get-CrossrefItem $n
+        $tn = Norm-Title $it.title
+        if ($titles.ContainsKey($tn)) {
+            $same = $titles[$tn]
+            $hint = if ($coll) { "  (to put it in the collection: file $same --collection $coll)" } else { '' }
+            Say "SKIP (same title already in library, $same): $d$hint"; continue
+        }
         if ($coll) { $it.collections = @($coll) }
         $plan += $it
         $au = (($it.creators | Select-Object -First 6 | ForEach-Object { if ($_.lastName) { $_.lastName } else { $_.name } }) -join ', ')
         $src = @($it.publicationTitle, $it.bookTitle, $it.proceedingsTitle, $it.repository, $it.publisher) | Where-Object { $_ } | Select-Object -First 1
         $vol = if ($it.volume) { " $($it.volume)" + $(if ($it.issue) { "($($it.issue))" } else { '' }) } else { '' }
         $pg = if ($it.pages) { ", $($it.pages)" } else { '' }
-        Write-Host "PLAN [$($it.itemType)]: $au ($($it.date)). $($it.title). $src$vol$pg. doi:$($it.DOI)"
+        Say "PLAN [$($it.itemType)]: $au ($($it.date)). $(Stop-Text $it.title) $src$vol$pg. doi:$($it.DOI)"
     }
     if ($plan.Count -eq 0) { return }
-    if (-not $yes) { Write-Host ''; Write-Host 'Preview only - nothing was written. Check the records above, then repeat the command with --yes.'; return }
-    $r = Invoke-Zotero POST "/$lib/items" -Body $plan
+    $doiList = (@($plan | ForEach-Object { $_.DOI }) -join ' ')
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) {
+            Say 'Note: this project''s Zotero key can only read, so --yes will not work. To add these yourself: in Zotero, click the'
+            Say "magic wand (Add Item by Identifier) and paste: $doiList"
+            return
+        }
+        Say 'Preview only - nothing was written. Check the records above, then repeat the command with --yes.'
+        return
+    }
+    if (Test-ReadOnly) { Die ('This project''s Zotero key can only read, so nothing was added. To add these yourself: in Zotero, click the magic wand ' +
+        "(Add Item by Identifier) and paste: $doiList") }
+    $r = Invoke-Zotero POST "/$lib/items" -Body @($plan)
     $ok = @($r.Data.successful.PSObject.Properties).Count; $bad = @($r.Data.failed.PSObject.Properties).Count
-    Write-Host "Written: $ok; failed: $bad"
-    foreach ($f in $r.Data.failed.PSObject.Properties) { Write-Host "  failed: $($f.Value.message)" }
-}
-
-# Adds tags (never removes any). Use for read status: read-full, abstract-only, to-pull.
-function Cmd-Tag {
-    $lib = Get-Library; $yes = Has-Flag '--yes'
-    $args2 = @($Rest | Where-Object { -not $_.StartsWith('--') })
-    if ($args2.Count -lt 2) { Die 'Usage: tag ITEMKEY tag [tag ...] [--yes]' }
-    $key = $args2[0]; $new = $args2[1..($args2.Count - 1)]
-    $r = Invoke-Zotero GET "/$lib/items/$key"
-    $existing = @($r.Data.data.tags)
-    $names = @($existing | ForEach-Object { $_.tag })
-    $add = @($new | Where-Object { $names -notcontains $_ })
-    Write-Host "Item $key : $($r.Data.data.title)"
-    Write-Host ("  current tags: " + ($(if ($names.Count) { $names -join ', ' } else { '(none)' })))
-    Write-Host ("  would add:    " + ($(if ($add.Count) { $add -join ', ' } else { '(nothing new)' })))
-    if ($add.Count -eq 0) { return }
-    if (-not $yes) { Write-Host 'Preview only - repeat with --yes to apply.'; return }
-    # Keep each existing tag exactly as it is (including its type: automatic tags must stay automatic).
-    $tags = @($existing | ForEach-Object { $t = @{ tag = $_.tag }; if ($null -ne $_.type) { $t.type = [int]$_.type }; $t }) + @($add | ForEach-Object { @{ tag = $_ } })
-    $null = Invoke-Zotero PATCH "/$lib/items/$key" -Body @{ tags = $tags } -Extra @{ 'If-Unmodified-Since-Version' = [string]$r.Data.version }
-    Write-Host 'Tags added.'
+    Say "Written: $ok; failed: $bad"
+    foreach ($f in $r.Data.failed.PSObject.Properties) { Say "  failed: $($f.Value.message)" }
 }
 
 # Puts existing items into a collection (never removes them from other collections; makes no copies).
 function Cmd-File {
-    $coll = Get-Opt '--collection'; $yes = Has-Flag '--yes'
-    $keys = @()
-    for ($i = 0; $i -lt $Rest.Count; $i++) {
-        if ($Rest[$i] -eq '--collection') { $i++; continue }
-        if ($Rest[$i].StartsWith('--')) { continue }
-        $keys += $Rest[$i]
-    }
-    if (-not $coll -or $keys.Count -eq 0) { Die 'Usage: file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]' }
+    $a = Parse-Args $Rest
+    if (-not $a.Opts['--collection'] -or $a.Words.Count -eq 0) { Die 'Usage: file ITEMKEY [ITEMKEY ...] --collection KEY-or-name [--yes]' }
     $lib = Get-Library
+    $cols = Get-Collections $lib
+    $coll = [string](Resolve-Collection $cols $a.Opts['--collection']).key
     $names = @{}
-    foreach ($c in (Get-All $lib '/collections')) { $names[$c.key] = $c.data.name }
-    if (-not $names.ContainsKey($coll)) { Die "No collection with key $coll in this library. Run: collections" }
-    Write-Host "Collection $coll : $($names[$coll])"
+    foreach ($c in $cols) { $names[[string]$c.key] = $c.data.name }
+    Say "Collection $coll : $($names[$coll])"
     $plan = @()
-    foreach ($k in $keys) {
+    foreach ($k in $a.Words) {
         $r = Invoke-Zotero GET "/$lib/items/$k"
         $d = $r.Data.data
-        if ($d.parentItem) { Write-Host "SKIP $k : a note or attachment, not a top-level item (file its parent item instead)"; continue }
-        $current = @($d.collections | Where-Object { $_ })
+        if ($d.parentItem) { Say "SKIP $k : a note or attachment, not a top-level item (file its parent item instead)"; continue }
+        $current = @(@($d.collections) | Where-Object { $_ } | ForEach-Object { [string]$_ })
         $label = (@($current | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } }) -join ', ')
         if (-not $label) { $label = '(unfiled)' }
-        if ($current -contains $coll) { Write-Host "ALREADY THERE $k : $($d.title)"; continue }
-        Write-Host "PLAN $k : $($d.title)"
-        Write-Host "     now in: $label"
+        if ($current -ccontains $coll) { Say "ALREADY THERE $k : $($d.title)"; continue }
+        Say "PLAN $k : $($d.title)"
+        Say "     now in: $label"
         $plan += [pscustomobject]@{ Key = $k; Version = [string]$r.Data.version; Collections = [string[]](@($current) + $coll) }
     }
     if ($plan.Count -eq 0) { return }
-    if (-not $yes) { Write-Host ''; Write-Host 'Preview only - nothing was written. Repeat the command with --yes to file these items.'; return }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to file these items.' }
+        return
+    }
+    Assert-Write
     foreach ($p in $plan) {
         $null = Invoke-Zotero PATCH "/$lib/items/$($p.Key)" -Body @{ collections = $p.Collections } -Extra @{ 'If-Unmodified-Since-Version' = $p.Version }
-        Write-Host "Filed $($p.Key)"
+        Say "Filed $($p.Key)"
     }
+}
+
+# Adds tags (never removes any).
+function Cmd-Tag {
+    $lib = Get-Library; $a = Parse-Args $Rest
+    if ($a.Words.Count -lt 2) { Die 'Usage: tag ITEMKEY tag [tag ...] [--yes]' }
+    $key = $a.Words[0]; $wanted = @($a.Words[1..($a.Words.Count - 1)])
+    $r = Invoke-Zotero GET "/$lib/items/$key"
+    $existing = @(@($r.Data.data.tags) | Where-Object { $null -ne $_ })
+    $names = @($existing | ForEach-Object { [string]$_.tag })
+    $add = @($wanted | Where-Object { $names -cnotcontains $_ })
+    Say "Item $key : $($r.Data.data.title)"
+    Say ("  current tags: " + ($(if ($names.Count) { $names -join ', ' } else { '(none)' })))
+    Say ("  would add:    " + ($(if ($add.Count) { $add -join ', ' } else { '(nothing new)' })))
+    if ($add.Count -eq 0) { return }
+    if (-not $a.Yes) { if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - repeat with --yes to apply.' }; return }
+    Assert-Write
+    # Keep each existing tag exactly as it is (including its type: automatic tags must stay automatic).
+    $tags = (Copy-Tags $existing) + @($add | ForEach-Object { @{ tag = $_ } })
+    $null = Invoke-Zotero PATCH "/$lib/items/$key" -Body @{ tags = $tags } -Extra @{ 'If-Unmodified-Since-Version' = [string]$r.Data.version }
+    Say 'Tags added.'
+}
+
+# Sets the reading status: one of the three status tags replaces the others; every other tag stays.
+function Cmd-Status {
+    $a = Parse-Args $Rest
+    $status = if ($a.Words.Count -gt 0) { $a.Words[0] } else { '' }
+    if (-not ($StatusTags -ccontains $status) -or $a.Words.Count -lt 2) { Die 'Usage: status read-full|abstract-only|to-pull ITEMKEY [ITEMKEY ...] [--yes]' }
+    $lib = Get-Library
+    $plan = @()
+    foreach ($k in $a.Words[1..($a.Words.Count - 1)]) {
+        $r = Invoke-Zotero GET "/$lib/items/$k"
+        $d = $r.Data.data
+        $tags = @(@($d.tags) | Where-Object { $null -ne $_ })
+        $current = @($tags | ForEach-Object { [string]$_.tag } | Where-Object { $StatusTags -ccontains $_ })
+        if ($current.Count -eq 1 -and $current[0] -ceq $status) { Say "ALREADY $status $k : $($d.title)"; continue }
+        Say "PLAN $k : $($d.title)"
+        Say ("     status: " + $(if ($current.Count) { $current -join ', ' } else { '(none)' }) + " -> $status")
+        $others = (Copy-Tags @($tags | Where-Object { -not ($StatusTags -ccontains [string]$_.tag) }))
+        $plan += [pscustomobject]@{ Key = $k; Version = [string]$r.Data.version; Tags = @($others + @(@{ tag = $status })) }
+    }
+    if ($plan.Count -eq 0) { return }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to apply.' }
+        return
+    }
+    Assert-Write
+    foreach ($p in $plan) {
+        $null = Invoke-Zotero PATCH "/$lib/items/$($p.Key)" -Body @{ tags = $p.Tags } -Extra @{ 'If-Unmodified-Since-Version' = $p.Version }
+        Say "Set $($p.Key) to $status"
+    }
+}
+
+# Creates a collection (there is no command to delete or rename one).
+function Cmd-NewCollection {
+    $a = Parse-Args $Rest
+    $name = ($a.Words -join ' ').Trim()
+    if (-not $name) { Die 'Usage: new-collection NAME [--parent KEY-or-name] [--yes]' }
+    $lib = Get-Library
+    $cols = Get-Collections $lib
+    $parent = if ($a.Opts['--parent']) { Resolve-Collection $cols $a.Opts['--parent'] } else { $null }
+    foreach ($c in $cols) {
+        $samePlace = if ($parent) { [string]$c.data.parentCollection -ceq [string]$parent.key } else { -not $c.data.parentCollection }
+        if ($samePlace -and ([string]$c.data.name).ToLowerInvariant() -ceq $name.ToLowerInvariant()) {
+            Die "A collection named `"$($c.data.name)`" already exists there ($($c.key))."
+        }
+    }
+    $where = if ($parent) { " (inside $($parent.data.name))" } else { ' (top level)' }
+    Say "PLAN new collection: $name$where"
+    if (-not $a.Yes) { if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to create it.' }; return }
+    Assert-Write
+    $pk = if ($parent) { [string]$parent.key } else { $false }
+    $r = Invoke-Zotero POST "/$lib/collections" -Body @(@{ name = $name; parentCollection = $pk })
+    $made = $null
+    if ($r.Data -and $r.Data.successful) { $made = $r.Data.successful.'0' }
+    if (-not $made) { Die 'Zotero did not create the collection.' }
+    Say "Created $($made.key)  $name"
+}
+
+# Formatted references from Zotero's own citation styles (or BibTeX/RIS).
+function Cmd-Cite {
+    $lib = Get-Library; $a = Parse-Args $Rest
+    $style = if ($a.Opts['--style']) { $a.Opts['--style'] } else { 'apa' }
+    $format = if ($a.Opts['--format']) { $a.Opts['--format'] } else { 'text' }
+    if (-not (@('text', 'bibtex', 'ris') -ccontains $format)) { Die '--format must be text, bibtex or ris.' }
+    $keys = New-Object Collections.Generic.List[string]
+    foreach ($w in $a.Words) { $keys.Add($w) }
+    if ($a.Opts['--collection']) {
+        $coll = [string](Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key
+        foreach ($it in (Sorted-Items (Sync-Cache $lib))) {
+            if ((@($it.collections) -ccontains $coll) -and -not $keys.Contains([string]$it.key)) { $keys.Add([string]$it.key) }
+        }
+    }
+    if ($keys.Count -eq 0) { Die 'Usage: cite ITEMKEY [ITEMKEY ...] | --collection KEY-or-name  [--style apa] [--format text|bibtex|ris]' }
+    $lines = New-Object Collections.Generic.List[string]
+    $blocks = New-Object Collections.Generic.List[string]
+    for ($i = 0; $i -lt $keys.Count; $i += 50) {
+        $batch = $keys.GetRange($i, [Math]::Min(50, $keys.Count - $i)).ToArray() -join ','
+        $q = "/$lib/items?itemKey=$batch" + $(if ($format -ceq 'text') { '&format=bib&style=' + (Enc $style) } else { "&format=$format" })
+        $r = Invoke-Zotero GET $q -Raw -Text
+        if ($r.Status -eq 400 -and $format -ceq 'text') { Die "Zotero does not know the citation style `"$style`". Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association)." }
+        if ($r.Status -ge 400) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
+        if ($format -ceq 'text') {
+            $parts = [regex]::Split([string]$r.Data, '<div class="csl-entry"[^>]*>')
+            for ($j = 1; $j -lt $parts.Count; $j++) {
+                $t = $parts[$j] -replace '</?(i|em)>', '*' -replace '</?(b|strong)>', '**' -replace '</div>', ' ' -replace '<[^>]+>', ''
+                $t = ([Net.WebUtility]::HtmlDecode($t) -replace '\s+', ' ').Trim()
+                if ($t) { $lines.Add($t) }
+            }
+        } elseif (([string]$r.Data).Trim()) { $blocks.Add((([string]$r.Data) -replace "`r`n", "`n").Trim()) }
+    }
+    if ($format -ceq 'text') {
+        $out = if ($keys.Count -gt 50) { Sort-Ordinal $lines.ToArray() } else { $lines.ToArray() }
+        foreach ($l in $out) { Say $l }
+    } else { Say ($blocks.ToArray() -join "`n`n") }
+}
+
+# Checks the [@ITEMKEY] citations in a note: every source must be in the library, and read in full.
+function Cmd-Check {
+    $file = if ($Rest.Count -gt 0) { $Rest[0] } else { '' }
+    if (-not $file) { Die 'Usage: check FILE   (a note in this project that cites sources as [@ITEMKEY] or [@ITEMKEY, p. 12])' }
+    $text = Read-TextFile (In-Project $file)
+    if ($null -eq $text) { Die "No file $file in this project." }
+    $keys = New-Object Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($text, '\[[^\[\]]*\]')) {
+        foreach ($k in [regex]::Matches($m.Value, '@([2-9A-Z]{8})(?![A-Za-z0-9])')) {
+            $key = $k.Groups[1].Value
+            $ok = $true
+            foreach ($ch in $key.ToCharArray()) { if ($KeyChars.IndexOf($ch) -lt 0) { $ok = $false } }
+            if ($ok -and -not $keys.Contains($key)) { $keys.Add($key) }
+        }
+    }
+    if ($keys.Count -eq 0) { Say "No citations like [@ABCD2345] found in $file."; return }
+    $items = Sync-Cache (Get-Library)
+    $read = 0; $abs = 0; $pull = 0; $none = 0; $missing = 0
+    foreach ($key in $keys) {
+        if (-not $items.ContainsKey($key)) { $missing++; Say "NOT IN LIBRARY     $key"; continue }
+        $it = $items[$key]
+        $label = "$key  " + (Item-Label $it)
+        if (Has-Tag $it 'read-full') { $read++; Say "OK (read in full)  $label" }
+        elseif (Has-Tag $it 'abstract-only') { $abs++; Say "ABSTRACT ONLY      $label" }
+        elseif (Has-Tag $it 'to-pull') { $pull++; Say "NOT READ (to-pull) $label" }
+        else { $none++; Say "NO READ STATUS     $label" }
+    }
+    Say ''
+    Say "$($keys.Count) sources cited: $read read in full, $abs abstract only, $pull not read yet, $none without a status, $missing not in the library."
+}
+
+# Where to find each item's PDF: in pdfs/ or in the local Zotero storage.
+function Cmd-Pdf {
+    if ($Rest.Count -eq 0) { Die 'Usage: pdf ITEMKEY [ITEMKEY ...]' }
+    $lib = Get-Library; $items = Sync-Cache $lib; $cfg = Read-Config
+    $dataDir = if ($cfg -and $cfg.zoteroDataDir) { [string]$cfg.zoteroDataDir } else { ($env:USERPROFILE -replace '\\', '/') + '/Zotero' }
+    $dataDir = $dataDir -replace '\\', '/'
+    $pdfDir = In-Project 'pdfs'
+    $local = if (Test-Path -LiteralPath $pdfDir) { Sort-Ordinal @(Get-ChildItem -LiteralPath $pdfDir -Force | ForEach-Object { $_.Name }) } else { @() }
+    foreach ($key in $Rest) {
+        if (-not $items.ContainsKey($key)) { Say "NOT IN LIBRARY $key"; continue }
+        $it = $items[$key]
+        $found = $false
+        foreach ($f in $local) { if ($f.StartsWith($key + '_', [StringComparison]::Ordinal) -or $f -ceq "$key.pdf") { $found = $true; Say "IN PROJECT     $key  pdfs/$f" } }
+        foreach ($ch in (Get-All $lib "/items/$key/children")) {
+            $d = $ch.data
+            if ($d.itemType -cne 'attachment' -or $d.contentType -cne 'application/pdf') { continue }
+            if ($d.linkMode -ceq 'linked_file') {
+                $found = $true
+                $p = [string]$d.path -replace '\\', '/'
+                if (Test-Path -LiteralPath $p -PathType Leaf) { Say "IN ZOTERO      $key  $p" } else { Say "LINKED, MISSING $key  $p" }
+            } elseif ($d.linkMode -ceq 'imported_file' -or $d.linkMode -ceq 'imported_url') {
+                $found = $true
+                $path = "$dataDir/storage/$($ch.key)/$($d.filename)"
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Say "IN ZOTERO      $key  $path" }
+                else { Say "NOT SYNCED     $key  $($d.filename) (Zotero has it, but it is not in $dataDir/storage on this computer: open Zotero and let it sync)" }
+            }
+        }
+        if (-not $found) { Say "NO PDF         $key  $(Item-Label $it)  (try: fetch-oa $key)" }
+    }
+}
+
+# Downloads legal open-access copies (found by OpenAlex) into pdfs/.
+function Cmd-FetchOa {
+    if ($Rest.Count -eq 0) { Die 'Usage: fetch-oa ITEMKEY-or-DOI [ITEMKEY-or-DOI ...]' }
+    $cfg = Read-Config
+    $items = if ($cfg -and $cfg.library -and (Has-Key 'zotero')) { Sync-Cache ([string]$cfg.library) } else { @{} }
+    $dois = Doi-Index $items
+    $pdfDir = In-Project 'pdfs'
+    $local = if (Test-Path -LiteralPath $pdfDir) { @(Get-ChildItem -LiteralPath $pdfDir -Force | ForEach-Object { $_.Name }) } else { @() }
+    foreach ($arg in $Rest) {
+        $key = $null; $doi = ''
+        if ($items.ContainsKey($arg)) {
+            $key = $arg
+            $doi = Norm-Doi $items[$key].DOI
+            if (-not $doi) { Say "NO DOI         $key  $(Item-Label $items[$key])  (find the PDF by hand)"; continue }
+        } else {
+            $doi = Norm-Doi $arg
+            if (-not (Is-Doi $doi)) { Say "NOT FOUND      $arg (not a DOI, and no item with this key in the library)"; continue }
+            if ($dois.ContainsKey($doi)) { $key = $dois[$doi] }
+        }
+        $name = if ($key) { "${key}_" + (Ascii-Name $items[$key].creator) + $items[$key].year } else { $doi -creplace '[^a-z0-9.]+', '_' }
+        $file = "pdfs/$name.pdf"
+        if ($local -ccontains "$name.pdf") { Say "ALREADY        $file"; continue }
+        $w = Invoke-OpenAlex ('/works/doi:' + (Enc $doi) + '?select=id,doi,best_oa_location,locations,primary_location') -Allow404
+        if (-not $w) { Say "NOT IN OPENALEX doi:$doi"; continue }
+        $urls = New-Object Collections.Generic.List[string]; $landing = ''
+        foreach ($l in (@($w.Data.best_oa_location) + @($w.Data.locations))) {
+            if (-not $l) { continue }
+            if ($l.pdf_url -and -not $urls.Contains([string]$l.pdf_url)) { $urls.Add([string]$l.pdf_url) }
+            if ($l.is_oa -and $l.landing_page_url -and -not $landing) { $landing = [string]$l.landing_page_url }
+        }
+        if ($urls.Count -eq 0) {
+            if ($landing) { Say "NO OPEN COPY   doi:$doi  (open-access page: $landing)" } else { Say "NO OPEN COPY   doi:${doi}  (paywalled? tag it to-pull and download it through your library)" }
+            continue
+        }
+        $saved = $false
+        foreach ($u in $urls) {
+            if ((Save-Download $u $file).IsPdf) { Say ("SAVED          $file  (from " + ($u -replace '^https?://([^/]+).*$', '$1') + ')'); $saved = $true; break }
+        }
+        if (-not $saved) { Say ("COULD NOT DOWNLOAD doi:$doi  open " + $(if ($landing) { $landing } else { $urls[0] }) + " in your browser and save the PDF as $file") }
+    }
+}
+
+function Cmd-Search {
+    $a = Parse-Args $Rest
+    # An argument with spaces is an exact phrase ("politics of hope"): the quotes are added here, because some shells drop them.
+    $q = (@($a.Words | ForEach-Object { $w = $_.Trim(); if ($w -match '\s' -and $w -notmatch '^".*"$') { '"' + $w + '"' } else { $w } }) -join ' ').Trim()
+    if (-not $q) { Die 'Usage: search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]' }
+    $limit = Get-Limit $a 20 100
+    $filters = @()
+    foreach ($o in @('--from', '--to')) {
+        if (-not $a.Opts.ContainsKey($o)) { continue }
+        if ($a.Opts[$o] -notmatch '^[0-9]{4}$') { Die "$o must be a year, like 2015." }
+        $filters += $(if ($o -ceq '--from') { "from_publication_date:$($a.Opts[$o])-01-01" } else { "to_publication_date:$($a.Opts[$o])-12-31" })
+    }
+    if ($a.Opts['--type']) { $filters += 'type:' + (Enc $a.Opts['--type']) }
+    $sortName = if ($a.Opts['--sort']) { $a.Opts['--sort'] } else { 'relevance' }
+    $sorts = @{ relevance = ''; cited = 'cited_by_count:desc'; newest = 'publication_date:desc' }
+    if (-not (@('relevance', 'cited', 'newest') -ccontains $sortName)) { Die '--sort must be relevance, cited or newest.' }
+    $sort = $sorts[$sortName]
+    $path = '/works?search=' + (Enc $q) + "&per_page=$limit&select=$WorkFields" +
+        $(if ($filters.Count) { '&filter=' + ($filters -join ',') } else { '' }) + $(if ($sort) { "&sort=$sort" } else { '' })
+    $dois = Library-DoisIfAvailable
+    $r = Invoke-OpenAlex $path
+    $results = @(@($r.Data.results) | Where-Object { $null -ne $_ })
+    Say ("$([string]$r.Data.meta.count) works found for `"$q`"; showing $($results.Count)." + (Searches-Left $r.Headers))
+    for ($i = 0; $i -lt $results.Count; $i++) { Say (Format-Work $results[$i] ($i + 1) $dois) }
+}
+
+function Cmd-CitedBy {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -ne 1) { Die 'Usage: cited-by DOI [--limit N]' }
+    $limit = Get-Limit $a 25 100
+    $w = Work-ByDoi $a.Words[0] 'id,display_name,cited_by_count'
+    $dois = Library-DoisIfAvailable
+    $r = Invoke-OpenAlex ('/works?filter=cites:' + (Short-Id $w.id) + "&sort=cited_by_count:desc&per_page=$limit&select=$WorkFields")
+    $results = @(@($r.Data.results) | Where-Object { $null -ne $_ })
+    Say "`"$(Clean-Text $w.display_name)`" is cited by $([string]$r.Data.meta.count) works in OpenAlex; showing the $($results.Count) most cited."
+    for ($i = 0; $i -lt $results.Count; $i++) { Say (Format-Work $results[$i] ($i + 1) $dois) }
+}
+
+function Cmd-References {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -ne 1) { Die 'Usage: references DOI [--limit N]' }
+    $limit = Get-Limit $a 100 500
+    $w = Work-ByDoi $a.Words[0] 'id,display_name,referenced_works'
+    $ids = @(@($w.referenced_works) | Where-Object { $_ } | ForEach-Object { Short-Id $_ })
+    if ($ids.Count -eq 0) { Say "OpenAlex lists no references for `"$(Clean-Text $w.display_name)`"."; return }
+    $dois = Library-DoisIfAvailable
+    $works = @()
+    for ($i = 0; $i -lt $ids.Count; $i += 50) {
+        $batch = $ids[$i..([Math]::Min($i + 50, $ids.Count) - 1)] -join '%7C'
+        $works += @(@((Invoke-OpenAlex "/works?filter=openalex_id:$batch&per_page=50&select=$WorkFields").Data.results) | Where-Object { $null -ne $_ })
+    }
+    $keys = [string[]]@($works | ForEach-Object { (1000000000 - [long]$_.cited_by_count).ToString('D10') + ' ' + (Short-Id $_.id) })
+    $arr = [object[]]$works
+    if ($arr.Count -gt 1) { [Array]::Sort([Array]$keys, [Array]$arr, [Collections.IComparer][StringComparer]::Ordinal) }
+    $arr = @($arr | Select-Object -First $limit)
+    Say "`"$(Clean-Text $w.display_name)`" has $($ids.Count) references in OpenAlex; showing $($arr.Count), most cited first."
+    for ($i = 0; $i -lt $arr.Count; $i++) { Say (Format-Work $arr[$i] ($i + 1) $dois) }
+}
+
+# ---------------------------------------------------------------- setup (interactive; double-click setup-windows.bat)
+function Read-Hidden([string]$Prompt) {
+    $sec = Read-Host $Prompt -AsSecureString
+    $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b).Trim() }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
+function Cmd-Setup {
+    Write-Host ''
+    Write-Host '=== Zotero setup (one time) ===' -ForegroundColor Cyan
+    Write-Host 'Your key is hidden as you type. It is saved encrypted on this computer only.'
+    Write-Host ''
+    Write-Host 'Your Zotero API keys are here (create or edit a key; see README.md, step 3):'
+    Write-Host '    https://www.zotero.org/settings/keys' -ForegroundColor Yellow
+    Write-Host ''
+    $key = $null
+    if ($env:ZOTERO_API_KEY) { $key = $env:ZOTERO_API_KEY.Trim() }
+    elseif (Test-Path $KeyFile) {
+        $ans = Read-Host 'A saved Zotero key was found. Use it again? (Y/n)'
+        if ($ans -notmatch '^[nN]') { $key = Get-Key 'zotero' }
+    }
+    if (-not $key) {
+        Write-Host 'No key yet? Create one on the page shown above.'
+        $key = Read-Hidden 'Paste your Zotero API key here'
+        if (-not $key) { Die 'Nothing was entered.' }
+    }
+    $script:KeyCache['zotero'] = $key
+    $env:ZOTERO_API_KEY = $key   # for the checks below only (this window); saved encrypted further down
+
+    $r = Invoke-Zotero GET '/keys/current' -Raw
+    if ($r.Status -eq 403 -or $r.Status -eq 404) { Die 'Zotero did not accept this key. Check that it was copied completely, or make a new one at https://www.zotero.org/settings/keys, then run setup again.' }
+    if ($r.Status -ge 400) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
+    $info = $r.Data
+    if (-not $info -or -not $info.userID) { Die 'That does not look like a valid Zotero key.' }
+    $uid = $info.userID
+
+    $libs = @()
+    if ($info.access.user.library) {
+        $libs += [pscustomobject]@{ Path = "users/$uid"; Name = 'My personal library'; Write = [bool]$info.access.user.write }
+    }
+    $allWrite = $false; $perGroup = @{}
+    if ($info.access.groups) {
+        foreach ($pp in $info.access.groups.PSObject.Properties) {
+            if ($pp.Name -eq 'all') { $allWrite = [bool]$pp.Value.write }
+            else { $perGroup[$pp.Name] = [bool]$pp.Value.write }
+        }
+    }
+    $groups = (Invoke-Zotero GET "/users/$uid/groups").Data
+    $hiddenGroups = 0
+    foreach ($g in @($groups | Where-Object { $null -ne $_ })) {
+        $gid = [string]$g.id
+        $probe = Invoke-Zotero GET "/groups/$gid/items/top?limit=1" -Raw
+        if ($probe.Status -gt 0 -and $probe.Status -lt 400) {
+            $w = if ($perGroup.ContainsKey($gid)) { $perGroup[$gid] } else { $allWrite }
+            $libs += [pscustomobject]@{ Path = "groups/$gid"; Name = "Group: $($g.data.name)"; Write = $w }
+        } else { $hiddenGroups++ }
+    }
+    if ($libs.Count -eq 0) { Die 'This key cannot see any library. Edit the key at https://www.zotero.org/settings/keys and allow library access.' }
+
+    Write-Host ''
+    Write-Host 'Libraries this key can reach:'
+    for ($n = 0; $n -lt $libs.Count; $n++) {
+        $mode = if ($libs[$n].Write) { 'read + write' } else { 'read only' }
+        Write-Host ("  {0}. {1}  ({2})" -f ($n + 1), $libs[$n].Name, $mode)
+    }
+    if ($hiddenGroups -gt 0) {
+        Write-Host ''
+        Write-Host "  Note: $hiddenGroups of your groups are NOT reachable with this key. To use them, edit the key at" -ForegroundColor Yellow
+        Write-Host '  https://www.zotero.org/settings/keys and set that group to Read only or Read/Write, then run setup again.' -ForegroundColor Yellow
+    }
+    Write-Host ''
+    $pick = Read-Host 'Which library is this project for? (type the number)'
+    $idx = 0
+    if (-not [int]::TryParse($pick, [ref]$idx) -or $idx -lt 1 -or $idx -gt $libs.Count) { Die 'Please run setup again and type one of the numbers shown.' }
+    $chosen = $libs[$idx - 1]
+
+    # Optional: an OpenAlex key (more searches per day).
+    Write-Host ''
+    Write-Host 'Optional: an OpenAlex key lets Claude search for papers more often each day (free; without one, everyone'
+    Write-Host 'on your network shares a small daily allowance). Get one here (you can also add it later by running setup again):'
+    Write-Host '    https://openalex.org/settings/api' -ForegroundColor Yellow
+    $oaKey = $null; $keepOa = $false
+    if (Test-Path $OaKeyFile) {
+        $ans = Read-Host 'An OpenAlex key is saved. Keep it? (Y/n)'
+        if ($ans -notmatch '^[nN]') { $keepOa = $true }
+    }
+    if (-not $keepOa) { $oaKey = Read-Hidden 'Paste your OpenAlex key here, or just press Enter to skip' }
+
+    # Save the key (encrypted for this Windows user) unless it came from an environment variable.
+    if (-not $script:KeyFromEnv) { Save-Key $KeyFile $key }
+    if ($oaKey) { Save-Key $OaKeyFile $oaKey }
+    $old = Read-Config
+    $cfg = [ordered]@{ library = $chosen.Path; name = $chosen.Name; write = [bool]$chosen.Write }
+    if ($old -and $old.zoteroDataDir) { $cfg.zoteroDataDir = [string]$old.zoteroDataDir }
+    Write-TextFile $ProjCfg ((ConvertTo-Json -InputObject $cfg) + "`n")
+
+    $r = Invoke-Zotero GET "/$($chosen.Path)/items/top?limit=1"
+    Write-Host ''
+    Write-Host "Done. Connected to: $($chosen.Name) - $($r.Headers['total-results']) items." -ForegroundColor Green
+    if (-not $chosen.Write) {
+        Write-Host 'This key is read-only, so Claude can look things up but not add items. That is the safe default.'
+    }
+    if ($oaKey) { Write-Host 'OpenAlex key saved.' }
+    Write-Host 'You can now close this window and talk to Claude in VS Code.'
 }
 
 function Cmd-Help {
 @'
-Commands (run as  .\zotero.cmd <command>):
+Commands (run as  .\zotero.cmd <command>). --collection takes a collection's key or its name.
   setup                       one time: enter your key (hidden) and choose the library
                               (double-click setup-windows.bat instead of typing this)
   test                        check the connection (read only)
+Your library (read only):
   collections                 list collections with their keys
-  list [--collection KEY] [--tag NAME]
+  list [--collection C] [--tag NAME]
                               list items
-  has DOI [DOI ...]           say which DOIs are already in the library
-  add-doi DOI [DOI ...] [--collection KEY] [--yes]
+  has DOI-or-title [...]      say which papers are already in the library
+  pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage
+  cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]
+                              formatted references, made by Zotero
+  check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?
+Finding papers (OpenAlex; read only):
+  search WORDS [--from YEAR] [--to YEAR] [--type T] [--sort relevance|cited|newest] [--limit N]
+  cited-by DOI [--limit N]    newer works that cite this one (most cited first)
+  references DOI [--limit N]  the works this one cites
+  fetch-oa ITEMKEY-or-DOI [...]
+                              save legal open-access PDFs into pdfs/
+Changing your library (preview first; writes only with --yes):
+  add-doi DOI [DOI ...] [--collection C] [--yes]
                               look each DOI up on Crossref, preview, and add with --yes
                               (journal articles, book chapters, conference papers,
                               preprints, books)
-  file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]
+  file ITEMKEY [ITEMKEY ...] --collection C [--yes]
                               put items already in the library into a collection
-                              (keeps their other collections; makes no copies).
-                              Preview unless --yes.
+                              (keeps their other collections; makes no copies)
   tag ITEMKEY tag [tag ...] [--yes]
-                              add tags such as read-full, abstract-only, to-pull
-                              (adds only; never removes). Preview unless --yes.
+                              add tags (adds only; never removes)
+  status read-full|abstract-only|to-pull ITEMKEY [...] [--yes]
+                              set the reading status (replaces the other two status tags)
+  new-collection NAME [--parent C] [--yes]
+                              create a collection
 There is no delete command.
-'@ | Write-Host
+'@ -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Say $_ }
 }
 
+$script:KeyFromEnv = [bool]$env:ZOTERO_API_KEY
 switch ($Command) {
-    'setup'       { Cmd-Setup }
-    'test'        { Cmd-Test }
-    'collections' { Cmd-Collections }
-    'list'        { Cmd-List }
-    'has'         { Cmd-Has }
-    'add-doi'     { Cmd-AddDoi }
-    'file'        { Cmd-File }
-    'tag'         { Cmd-Tag }
-    default       { Cmd-Help }
+    'setup'          { Cmd-Setup }
+    'test'           { Cmd-Test }
+    'collections'    { Cmd-Collections }
+    'list'           { Cmd-List }
+    'has'            { Cmd-Has }
+    'add-doi'        { Cmd-AddDoi }
+    'file'           { Cmd-File }
+    'tag'            { Cmd-Tag }
+    'status'         { Cmd-Status }
+    'new-collection' { Cmd-NewCollection }
+    'cite'           { Cmd-Cite }
+    'check'          { Cmd-Check }
+    'pdf'            { Cmd-Pdf }
+    'fetch-oa'       { Cmd-FetchOa }
+    'search'         { Cmd-Search }
+    'cited-by'       { Cmd-CitedBy }
+    'references'     { Cmd-References }
+    default          { Cmd-Help }
 }

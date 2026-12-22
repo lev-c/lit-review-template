@@ -1,5 +1,5 @@
 // zotero-core.js - the logic of the Mac Zotero helper. The Windows helper is tools/zotero.ps1: keep the two in step
-// (same commands, same messages, same safety rules).
+// (same commands, same messages, same safety rules). lit-review-dev/test-parity.js runs both and compares their output.
 //
 // Plain JavaScript with no access to the system: everything that touches the network, the Keychain, files or the
 // screen goes through `io`, which tools/zotero-mac.js provides on a Mac (macOS's built-in JavaScript for Automation).
@@ -7,22 +7,36 @@
 //
 // io = {
 //   http(method, url, { auth, headers, body }) -> { status, headers (lower-case names), text }   status 0 = no connection
-//   out(line)                      print a line
-//   readConfig() -> object|null    this project's zotero.json
-//   writeConfig(object)
-//   hasKey() -> boolean            is a key saved (the key itself never passes through this file)
-//   cmd, setupHint                 e.g. "./zotero.sh", "Double-click setup-mac.command"
-//   apiBase                        optional, for tests
+//        auth: "zotero" | "openalex" | null  (the layer adds the saved key; the key never passes through this file)
+//   download(url, relPath) -> { status, isPdf }   saves a file in the project; removes it again if it is not a PDF
+//   out(line)                       print a line
+//   readConfig() / writeConfig(obj) this project's zotero.json
+//   readFile(relPath) -> text|null, writeFile(relPath, text)   files in the project folder
+//   fileExists(absPath), listDir(relPath) -> [names], home      (home = the user's home folder)
+//   hasKey(kind) -> boolean         kind "zotero" or "openalex"
+//   sleep(seconds)
+//   cmd, setupHint                  e.g. "./zotero.sh", "Double-click setup-mac.command"
+//   apiBase, openalexBase, crossrefBase   optional, for tests
 // }
 
 var ZoteroCore = (function () {
   "use strict";
 
+  var CACHE = ".zotero-cache.json";
+  var STATUS_TAGS = ["read-full", "abstract-only", "to-pull"];
+  var KEY_CHARS = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
+  var WORK_FIELDS = "id,doi,display_name,publication_year,authorships,primary_location,cited_by_count,open_access,type";
+
   function ZError(message) { this.message = message; this.zotero = true; }
   ZError.prototype = Object.create(Error.prototype);
   ZError.prototype.name = "ZError";
   function die(message) { throw new ZError(message); }
+  function stop(s) { return /[.?!]$/.test(s) ? s : s + "."; }   // ends a sentence without doubling its full stop
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function str(v) { return v === undefined || v === null ? "" : String(v); }
+  function ordinal(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+  // URL encoding (RFC 3986), the same as the Windows helper.
+  function enc(s) { return encodeURIComponent(s).replace(/[!'()*]/g, function (c) { return "%" + c.charCodeAt(0).toString(16).toUpperCase(); }); }
 
   function explainStatus(code) {
     switch (code) {
@@ -35,14 +49,18 @@ var ZoteroCore = (function () {
     }
   }
 
+  function config(io) { return io.readConfig() || {}; }
   function getLibrary(io) {
     var cfg = io.readConfig();
     if (cfg && cfg.library) return cfg.library;
     die("No library chosen for this project. " + io.setupHint + ".");
   }
-
-  function requireKey(io) {
-    if (!io.hasKey()) die("No Zotero key found. " + io.setupHint + " to enter it (one time).");
+  function readOnly(io) { return config(io).write === false; }
+  var READ_ONLY_NOTE = "Note: this project's Zotero key can only read, so --yes will not work. Make the change by hand in Zotero, " +
+    "or give the key write access at https://www.zotero.org/settings/keys and run setup again.";
+  function guardWrite(io) {
+    if (readOnly(io)) die("This project's Zotero key can only read, so nothing was changed. Make the change by hand in Zotero, " +
+      "or give the key write access at https://www.zotero.org/settings/keys and run setup again.");
   }
 
   function randomHex(n) {
@@ -51,22 +69,29 @@ var ZoteroCore = (function () {
     return s;
   }
 
-  // Calls the Zotero API. Returns { status, headers, data }. With raw, returns non-success statuses instead of stopping.
-  function zotero(io, method, path, body, extra, raw) {
-    requireKey(io);
-    var headers = { "Zotero-API-Version": "3" };
-    var k;
-    for (k in (extra || {})) headers[k] = extra[k];
-    if (body !== undefined && body !== null) {
+  // Calls the Zotero API. opts: body, headers, raw (return errors instead of stopping), text (do not parse JSON).
+  // Waits and retries (twice) when Zotero says there were too many requests.
+  function zotero(io, method, path, opts) {
+    opts = opts || {};
+    if (!io.hasKey("zotero")) die("No Zotero key found. " + io.setupHint + " to enter it (one time).");
+    var headers = { "Zotero-API-Version": "3" }, k;
+    for (k in (opts.headers || {})) headers[k] = opts.headers[k];
+    var body = opts.body === undefined || opts.body === null ? null : JSON.stringify(opts.body);
+    if (body !== null) {
       headers["Content-Type"] = "application/json; charset=utf-8";
       if (method === "POST") headers["Zotero-Write-Token"] = randomHex(32);
     }
-    var r = io.http(method, (io.apiBase || "https://api.zotero.org") + path,
-      { auth: true, headers: headers, body: body === undefined || body === null ? null : JSON.stringify(body) });
+    var r;
+    for (var attempt = 0; ; attempt++) {
+      r = io.http(method, (io.apiBase || "https://api.zotero.org") + path, { auth: "zotero", headers: headers, body: body });
+      if (r.status !== 429 || attempt >= 2) break;
+      var wait = parseInt((r.headers || {})["retry-after"], 10);
+      io.sleep(Math.min(isNaN(wait) ? 5 : wait, 30));
+    }
     if (r.status === 0) die("Could not reach api.zotero.org. Check your internet connection (or whether it is blocked here).");
-    if (r.status >= 400 && !raw) die("Zotero error " + r.status + ". " + explainStatus(r.status));
+    if (r.status >= 400 && !opts.raw) die("Zotero error " + r.status + ". " + explainStatus(r.status));
     var data = null;
-    if (r.text && r.status < 400) data = JSON.parse(r.text);
+    if (r.text && r.status < 400) data = opts.text ? r.text : JSON.parse(r.text);
     return { status: r.status, headers: r.headers || {}, data: data };
   }
 
@@ -87,26 +112,81 @@ var ZoteroCore = (function () {
   function normDoi(d) {
     return String(d).trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:)/i, "").toLowerCase();
   }
-
-  function libraryDois(io, lib) {
-    var map = {};
-    getAll(io, lib, "/items/top").forEach(function (i) { if (i.data && i.data.DOI) map[normDoi(i.data.DOI)] = i.key; });
-    return map;
+  // Titles compared without case, accents, punctuation or extra spaces (letters of every script are kept).
+  function normTitle(t) {
+    return str(t).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   }
+  function asciiName(s) { return str(s).normalize("NFKD").replace(/[^A-Za-z]/g, ""); }
 
-  // Command-line pieces: --collection KEY, flags like --yes, and the remaining words.
+  // ---------------------------------------------------------------- local index of the library (.zotero-cache.json)
+  // Keeps the fields the commands need. Updated on every use: Zotero says which items changed (format=versions),
+  // and only those are downloaded again.
+  function slim(i) {
+    var d = i.data || {}, c = (d.creators || [])[0];
+    return {
+      key: i.key, version: i.version, itemType: str(d.itemType), title: str(d.title),
+      creator: c ? str(c.lastName || c.name) : "", year: (str(d.date).match(/\d{4}/) || [""])[0], DOI: str(d.DOI),
+      collections: (d.collections || []).filter(function (x) { return x; }),
+      tags: (d.tags || []).map(function (t) { var o = { tag: t.tag }; if (t.type !== undefined && t.type !== null) o.type = Number(t.type); return o; }),
+    };
+  }
+  function syncCache(io, lib) {
+    var text = io.readFile(CACHE), c = null;
+    try { c = text ? JSON.parse(text) : null; } catch (e) { c = null; }
+    if (!c || c.library !== lib || !c.items) c = { library: lib, items: {} };
+    if (!Object.keys(c.items).length) {
+      getAll(io, lib, "/items/top").forEach(function (i) { c.items[i.key] = slim(i); });
+    } else {
+      var v = zotero(io, "GET", "/" + lib + "/items/top?format=versions").data || {};
+      Object.keys(c.items).forEach(function (k) { if (!own(v, k)) delete c.items[k]; });
+      var changed = Object.keys(v).filter(function (k) { return !c.items[k] || c.items[k].version !== v[k]; });
+      for (var i = 0; i < changed.length; i += 50) {
+        (zotero(io, "GET", "/" + lib + "/items?itemKey=" + changed.slice(i, i + 50).join(",")).data || [])
+          .forEach(function (it) { if (own(v, it.key)) c.items[it.key] = slim(it); });
+      }
+    }
+    io.writeFile(CACHE, JSON.stringify(c));
+    return c;
+  }
+  function cachedItems(c) {
+    return Object.keys(c.items).map(function (k) { return c.items[k]; }).sort(function (a, b) {
+      return ordinal(a.creator.toLowerCase() + "\u0001" + a.year + "\u0001" + a.title.toLowerCase() + "\u0001" + a.key,
+        b.creator.toLowerCase() + "\u0001" + b.year + "\u0001" + b.title.toLowerCase() + "\u0001" + b.key);
+    });
+  }
+  function doiIndex(c) {
+    var m = {};
+    Object.keys(c.items).forEach(function (k) { if (c.items[k].DOI) m[normDoi(c.items[k].DOI)] = k; });
+    return m;
+  }
+  function titleIndex(c) {
+    var m = {};
+    Object.keys(c.items).forEach(function (k) { var t = normTitle(c.items[k].title); if (t && !own(m, t)) m[t] = k; });
+    return m;
+  }
+  function itemLabel(it) { return it.creator + " (" + it.year + ")  " + (it.title.length > 70 ? it.title.slice(0, 70) : it.title); }
+  function hasTag(it, tag) { return it.tags.some(function (t) { return t.tag === tag; }); }
+
+  // ---------------------------------------------------------------- arguments and collections
+  var VALUE_OPTIONS = ["--collection", "--tag", "--parent", "--style", "--format", "--from", "--to", "--type", "--limit", "--sort"];
   function parseArgs(rest) {
-    var words = [], collection = null, flags = {};
+    var words = [], opts = {}, flags = {};
     for (var i = 0; i < rest.length; i++) {
-      if (rest[i] === "--collection") { collection = i + 1 < rest.length ? rest[i + 1] : null; i++; continue; }
+      if (VALUE_OPTIONS.indexOf(rest[i]) >= 0) { opts[rest[i]] = i + 1 < rest.length ? rest[i + 1] : ""; i++; continue; }
       if (rest[i].indexOf("--") === 0) { flags[rest[i]] = true; continue; }
       words.push(rest[i]);
     }
-    return { words: words, collection: collection, yes: !!flags["--yes"] };
+    return { words: words, opts: opts, yes: !!flags["--yes"] };
   }
-  function getOpt(rest, name) {
-    var i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+  function getCollections(io, lib) { return getAll(io, lib, "/collections"); }
+  // Accepts a collection key or its exact name (any case).
+  function resolveCollection(cols, value) {
+    var byKey = cols.filter(function (c) { return c.key === value; });
+    if (byKey.length) return byKey[0];
+    var byName = cols.filter(function (c) { return str(c.data.name).toLowerCase() === str(value).toLowerCase(); });
+    if (byName.length === 1) return byName[0];
+    if (byName.length > 1) die("Several collections are named \"" + value + "\": " + byName.map(function (c) { return c.key; }).join(", ") + ". Use the key.");
+    die("No collection with the key or name \"" + value + "\" in this library. Run: collections");
   }
 
   // ---------------------------------------------------------------- Crossref
@@ -126,8 +206,8 @@ var ZoteroCore = (function () {
 
   function crossrefItem(io, doi) {
     // Encode each part of the DOI but keep the slashes (DOIs can contain # ? ; < > that break a URL).
-    var path = doi.split("/").map(encodeURIComponent).join("/");
-    var r = io.http("GET", "https://api.crossref.org/works/" + path, { auth: false, headers: {}, body: null });
+    var path = doi.split("/").map(enc).join("/");
+    var r = io.http("GET", (io.crossrefBase || "https://api.crossref.org") + "/works/" + path, { auth: null, headers: {}, body: null });
     if (r.status !== 200) die("Crossref has no record for DOI " + doi + ". Not adding it.");
     var m = JSON.parse(r.text).message;
     if (!m.title || !m.title.length || !m.title[0]) die("Crossref's record for DOI " + doi + " has no title. Not adding it; add it by hand in Zotero.");
@@ -179,6 +259,52 @@ var ZoteroCore = (function () {
     return item;
   }
 
+  // ---------------------------------------------------------------- OpenAlex (search, citations, open-access copies)
+  var OA_BUDGET = "OpenAlex's free daily allowance is used up (without a key it is shared by everyone on this network). " +
+    "Get a free OpenAlex key at https://openalex.org/settings/api and add it by running setup again, or try again tomorrow.";
+  function openalex(io, path, allow404) {
+    var r = io.http("GET", (io.openalexBase || "https://api.openalex.org") + path,
+      { auth: io.hasKey("openalex") ? "openalex" : null, headers: {}, body: null });
+    if (r.status === 0) die("Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).");
+    if (r.status === 429) die(OA_BUDGET);
+    if (r.status === 404 && allow404) return null;
+    if (r.status >= 400) die("OpenAlex error " + r.status + ".");
+    return { data: JSON.parse(r.text), headers: r.headers || {} };
+  }
+  function shortId(id) { return str(id).replace(/^https:\/\/openalex\.org\//, ""); }
+  function workDoi(w) { return w.doi ? normDoi(w.doi) : ""; }
+  function lastName(n) { var p = str(n).trim().split(/\s+/); return p[p.length - 1]; }
+  function formatWork(w, n, dois) {
+    var names = (w.authorships || []).map(function (a) { return lastName(a.author && a.author.display_name); });
+    var authors = names.length > 3 ? names.slice(0, 3).join(", ") + " et al." : names.join(", ");
+    var venue = w.primary_location && w.primary_location.source ? str(w.primary_location.source.display_name) : "";
+    var oa = w.open_access && w.open_access.is_oa ? ", open access" : "";
+    var doi = workDoi(w), id = doi ? "doi:" + doi : "openalex:" + shortId(w.id);
+    var inLib = doi && own(dois, doi) ? "  [IN LIBRARY " + dois[doi] + "]" : "";
+    return n + ". " + (authors || "(no author)") + " (" + str(w.publication_year) + "). " + stop(clean(w.display_name)) +
+      (venue ? " " + venue + "." : "") + " " + str(w.type) + ", cited " + str(w.cited_by_count) + oa + ". " + id + inLib;
+  }
+  function searchesLeft(h) {
+    var left = parseInt(h["x-ratelimit-remaining"], 10);
+    return isNaN(left) ? "" : " (OpenAlex searches left today: about " + Math.floor(left / 10) + ")";
+  }
+  function getLimit(a, dflt, max) {
+    if (a.opts["--limit"] === undefined) return dflt;
+    var n = /^\d+$/.test(a.opts["--limit"]) ? parseInt(a.opts["--limit"], 10) : 0;
+    if (n < 1 || n > max) die("--limit must be a number from 1 to " + max + ".");
+    return n;
+  }
+  function libraryDoisIfAvailable(io) {
+    var cfg = io.readConfig();
+    if (!cfg || !cfg.library || !io.hasKey("zotero")) return {};
+    return doiIndex(syncCache(io, cfg.library));
+  }
+  function workByDoi(io, doi, fields) {
+    var w = openalex(io, "/works/doi:" + enc(normDoi(doi)) + "?select=" + fields, true);
+    if (!w) die("OpenAlex has no record for DOI " + normDoi(doi) + ".");
+    return w.data;
+  }
+
   // ---------------------------------------------------------------- commands
   function cmdTest(io) {
     var lib = getLibrary(io);
@@ -188,60 +314,82 @@ var ZoteroCore = (function () {
 
   function cmdCollections(io) {
     var lib = getLibrary(io);
-    getAll(io, lib, "/collections").forEach(function (c) {
+    getCollections(io, lib).forEach(function (c) {
       var sub = c.data.parentCollection ? "  (inside " + c.data.parentCollection + ")" : "";
       io.out(c.key + "  " + c.data.name + "  [" + str(c.meta && c.meta.numItems) + " items]" + sub);
     });
   }
 
   function cmdList(io, rest) {
-    var lib = getLibrary(io);
-    var coll = getOpt(rest, "--collection"), tag = getOpt(rest, "--tag");
-    var path = coll ? "/collections/" + coll + "/items/top" : "/items/top";
-    if (tag) path += "?tag=" + encodeURIComponent(tag);
-    getAll(io, lib, path).forEach(function (i) {
-      var d = i.data, who = "";
-      if (d.creators && d.creators.length) who = d.creators[0].lastName || d.creators[0].name || "";
-      var yr = (str(d.date).match(/\d{4}/) || [""])[0];
-      var t = str(d.title); if (t.length > 90) t = t.slice(0, 90);
-      var tags = d.tags && d.tags.length ? " [" + d.tags.map(function (x) { return x.tag; }).join(", ") + "]" : "";
-      io.out(i.key + "  " + who + " (" + yr + ")  " + t + "  " + str(d.DOI) + tags);
+    var lib = getLibrary(io), a = parseArgs(rest);
+    var coll = a.opts["--collection"] ? resolveCollection(getCollections(io, lib), a.opts["--collection"]).key : null;
+    var tag = a.opts["--tag"] || null;
+    cachedItems(syncCache(io, lib)).forEach(function (it) {
+      if (coll && it.collections.indexOf(coll) < 0) return;
+      if (tag && !hasTag(it, tag)) return;
+      var t = it.title.length > 90 ? it.title.slice(0, 90) : it.title;
+      var tags = it.tags.length ? " [" + it.tags.map(function (x) { return x.tag; }).join(", ") + "]" : "";
+      io.out(it.key + "  " + it.creator + " (" + it.year + ")  " + t + "  " + it.DOI + tags);
     });
   }
 
+  // DOIs and titles (for items without a DOI).
   function cmdHas(io, rest) {
-    if (!rest.length) die("Usage: has DOI [DOI ...]");
-    var have = libraryDois(io, getLibrary(io));
-    rest.forEach(function (d) {
-      var n = normDoi(d);
-      if (have.hasOwnProperty(n)) io.out("IN LIBRARY " + have[n] + "  " + d); else io.out("MISSING      " + d);
+    if (!rest.length) die("Usage: has DOI-or-title [DOI-or-title ...]");
+    var c = syncCache(io, getLibrary(io)), dois = doiIndex(c), titles = titleIndex(c);
+    rest.forEach(function (q) {
+      var n = normDoi(q);
+      if (/^10\.\S+\/\S+$/.test(n)) {
+        io.out(own(dois, n) ? "IN LIBRARY " + dois[n] + "  " + q : "MISSING      " + q);
+        return;
+      }
+      var t = normTitle(q);
+      if (t && own(titles, t)) { io.out("IN LIBRARY " + titles[t] + "  " + q); return; }
+      if (t.length >= 20) {
+        var similar = cachedItems(c).filter(function (it) {
+          var x = normTitle(it.title);
+          return x.length >= 20 && (x.indexOf(t) >= 0 || t.indexOf(x) >= 0);
+        })[0];
+        if (similar) { io.out("SIMILAR    " + similar.key + "  " + q + "  (library: " + similar.title + ")"); return; }
+      }
+      io.out("MISSING      " + q);
     });
   }
 
   function cmdAddDoi(io, rest) {
-    var lib = getLibrary(io);
-    var a = parseArgs(rest), coll = a.collection;
-    if (!a.words.length) die("Usage: add-doi DOI [DOI ...] [--collection KEY] [--yes]");
-    var have = libraryDois(io, lib), plan = [];
+    var lib = getLibrary(io), a = parseArgs(rest);
+    if (!a.words.length) die("Usage: add-doi DOI [DOI ...] [--collection KEY-or-name] [--yes]");
+    var coll = a.opts["--collection"] ? resolveCollection(getCollections(io, lib), a.opts["--collection"]).key : null;
+    var c = syncCache(io, lib), dois = doiIndex(c), titles = titleIndex(c), plan = [];
     a.words.forEach(function (d) {
       var n = normDoi(d);
-      if (have.hasOwnProperty(n)) {
-        var hint = coll ? "  (to put it in the collection: file " + have[n] + " --collection " + coll + ")" : "";
-        io.out("SKIP (already in library, " + have[n] + "): " + d + hint);
-        return;
-      }
+      var hint = function (k) { return coll ? "  (to put it in the collection: file " + k + " --collection " + coll + ")" : ""; };
+      if (own(dois, n)) { io.out("SKIP (already in library, " + dois[n] + "): " + d + hint(dois[n])); return; }
       var it = crossrefItem(io, n);
+      var same = own(titles, normTitle(it.title)) ? titles[normTitle(it.title)] : null;
+      if (same) { io.out("SKIP (same title already in library, " + same + "): " + d + hint(same)); return; }
       if (coll) it.collections = [coll];
       plan.push(it);
-      var au = it.creators.slice(0, 6).map(function (c) { return c.lastName || c.name; }).join(", ");
+      var au = it.creators.slice(0, 6).map(function (x) { return x.lastName || x.name; }).join(", ");
       var src = [it.publicationTitle, it.bookTitle, it.proceedingsTitle, it.repository, it.publisher].filter(function (x) { return x; })[0] || "";
       var vol = it.volume ? " " + it.volume + (it.issue ? "(" + it.issue + ")" : "") : "";
       var pg = it.pages ? ", " + it.pages : "";
-      io.out("PLAN [" + it.itemType + "]: " + au + " (" + it.date + "). " + it.title + ". " + src + vol + pg + ". doi:" + it.DOI);
+      io.out("PLAN [" + it.itemType + "]: " + au + " (" + it.date + "). " + stop(it.title) + " " + src + vol + pg + ". doi:" + it.DOI);
     });
     if (!plan.length) return;
-    if (!a.yes) { io.out(""); io.out("Preview only - nothing was written. Check the records above, then repeat the command with --yes."); return; }
-    var r = zotero(io, "POST", "/" + lib + "/items", plan);
+    if (!a.yes) {
+      io.out("");
+      if (readOnly(io)) {
+        io.out("Note: this project's Zotero key can only read, so --yes will not work. To add these yourself: in Zotero, click the");
+        io.out("magic wand (Add Item by Identifier) and paste: " + plan.map(function (p) { return p.DOI; }).join(" "));
+        return;
+      }
+      io.out("Preview only - nothing was written. Check the records above, then repeat the command with --yes.");
+      return;
+    }
+    if (readOnly(io)) die("This project's Zotero key can only read, so nothing was added. To add these yourself: in Zotero, click the magic wand " +
+      "(Add Item by Identifier) and paste: " + plan.map(function (p) { return p.DOI; }).join(" "));
+    var r = zotero(io, "POST", "/" + lib + "/items", { body: plan });
     var ok = Object.keys(r.data.successful || {}).length, failed = r.data.failed || {}, bad = Object.keys(failed).length;
     io.out("Written: " + ok + "; failed: " + bad);
     Object.keys(failed).forEach(function (k) { io.out("  failed: " + failed[k].message); });
@@ -249,12 +397,11 @@ var ZoteroCore = (function () {
 
   // Puts existing items into a collection (never removes them from other collections; makes no copies).
   function cmdFile(io, rest) {
-    var a = parseArgs(rest), coll = a.collection;
-    if (!coll || !a.words.length) die("Usage: file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]");
-    var lib = getLibrary(io);
+    var a = parseArgs(rest);
+    if (!a.opts["--collection"] || !a.words.length) die("Usage: file ITEMKEY [ITEMKEY ...] --collection KEY-or-name [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib), target = resolveCollection(cols, a.opts["--collection"]), coll = target.key;
     var names = {};
-    getAll(io, lib, "/collections").forEach(function (c) { names[c.key] = c.data.name; });
-    if (!names.hasOwnProperty(coll)) die("No collection with key " + coll + " in this library. Run: collections");
+    cols.forEach(function (c) { names[c.key] = c.data.name; });
     io.out("Collection " + coll + " : " + names[coll]);
     var plan = [];
     a.words.forEach(function (k) {
@@ -262,24 +409,24 @@ var ZoteroCore = (function () {
       var d = r.data.data;
       if (d.parentItem) { io.out("SKIP " + k + " : a note or attachment, not a top-level item (file its parent item instead)"); return; }
       var current = (d.collections || []).filter(function (x) { return x; });
-      var label = current.map(function (c) { return names.hasOwnProperty(c) ? names[c] : c; }).join(", ") || "(unfiled)";
+      var label = current.map(function (x) { return own(names, x) ? names[x] : x; }).join(", ") || "(unfiled)";
       if (current.indexOf(coll) >= 0) { io.out("ALREADY THERE " + k + " : " + d.title); return; }
       io.out("PLAN " + k + " : " + d.title);
       io.out("     now in: " + label);
       plan.push({ key: k, version: str(r.data.version), collections: current.concat([coll]) });
     });
     if (!plan.length) return;
-    if (!a.yes) { io.out(""); io.out("Preview only - nothing was written. Repeat the command with --yes to file these items."); return; }
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to file these items."); return; }
+    guardWrite(io);
     plan.forEach(function (p) {
-      zotero(io, "PATCH", "/" + lib + "/items/" + p.key, { collections: p.collections }, { "If-Unmodified-Since-Version": p.version });
+      zotero(io, "PATCH", "/" + lib + "/items/" + p.key, { body: { collections: p.collections }, headers: { "If-Unmodified-Since-Version": p.version } });
       io.out("Filed " + p.key);
     });
   }
 
-  // Adds tags (never removes any). Use for read status: read-full, abstract-only, to-pull.
+  // Adds tags (never removes any).
   function cmdTag(io, rest) {
-    var lib = getLibrary(io);
-    var a = parseArgs(rest);
+    var lib = getLibrary(io), a = parseArgs(rest);
     if (a.words.length < 2) die("Usage: tag ITEMKEY tag [tag ...] [--yes]");
     var key = a.words[0], wanted = a.words.slice(1);
     var r = zotero(io, "GET", "/" + lib + "/items/" + key);
@@ -290,42 +437,272 @@ var ZoteroCore = (function () {
     io.out("  current tags: " + (names.length ? names.join(", ") : "(none)"));
     io.out("  would add:    " + (add.length ? add.join(", ") : "(nothing new)"));
     if (!add.length) return;
-    if (!a.yes) { io.out("Preview only - repeat with --yes to apply."); return; }
-    // Keep each existing tag exactly as it is (including its type: automatic tags must stay automatic).
-    var tags = existing.map(function (t) { var o = { tag: t.tag }; if (t.type !== undefined && t.type !== null) o.type = Number(t.type); return o; })
-      .concat(add.map(function (t) { return { tag: t }; }));
-    zotero(io, "PATCH", "/" + lib + "/items/" + key, { tags: tags }, { "If-Unmodified-Since-Version": str(r.data.version) });
+    if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - repeat with --yes to apply."); return; }
+    guardWrite(io);
+    zotero(io, "PATCH", "/" + lib + "/items/" + key, { body: { tags: keepTags(existing).concat(add.map(function (t) { return { tag: t }; })) },
+      headers: { "If-Unmodified-Since-Version": str(r.data.version) } });
     io.out("Tags added.");
+  }
+  // Each existing tag exactly as it is (including its type: automatic tags must stay automatic).
+  function keepTags(tags) {
+    return tags.map(function (t) { var o = { tag: t.tag }; if (t.type !== undefined && t.type !== null) o.type = Number(t.type); return o; });
+  }
+
+  // Sets the reading status: one of the three status tags replaces the others; every other tag stays.
+  function cmdStatus(io, rest) {
+    var a = parseArgs(rest), status = a.words[0], keys = a.words.slice(1);
+    if (STATUS_TAGS.indexOf(status) < 0 || !keys.length) die("Usage: status read-full|abstract-only|to-pull ITEMKEY [ITEMKEY ...] [--yes]");
+    var lib = getLibrary(io), plan = [];
+    keys.forEach(function (k) {
+      var r = zotero(io, "GET", "/" + lib + "/items/" + k), d = r.data.data, tags = d.tags || [];
+      var current = tags.map(function (t) { return t.tag; }).filter(function (t) { return STATUS_TAGS.indexOf(t) >= 0; });
+      if (current.length === 1 && current[0] === status) { io.out("ALREADY " + status + " " + k + " : " + d.title); return; }
+      io.out("PLAN " + k + " : " + d.title);
+      io.out("     status: " + (current.length ? current.join(", ") : "(none)") + " -> " + status);
+      var others = keepTags(tags.filter(function (t) { return STATUS_TAGS.indexOf(t.tag) < 0; }));
+      plan.push({ key: k, version: str(r.data.version), tags: others.concat([{ tag: status }]) });
+    });
+    if (!plan.length) return;
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to apply."); return; }
+    guardWrite(io);
+    plan.forEach(function (p) {
+      zotero(io, "PATCH", "/" + lib + "/items/" + p.key, { body: { tags: p.tags }, headers: { "If-Unmodified-Since-Version": p.version } });
+      io.out("Set " + p.key + " to " + status);
+    });
+  }
+
+  // Creates a collection (there is no command to delete or rename one).
+  function cmdNewCollection(io, rest) {
+    var a = parseArgs(rest), name = a.words.join(" ").trim();
+    if (!name) die("Usage: new-collection NAME [--parent KEY-or-name] [--yes]");
+    var lib = getLibrary(io), cols = getCollections(io, lib);
+    var parent = a.opts["--parent"] ? resolveCollection(cols, a.opts["--parent"]) : null;
+    var parentKey = parent ? parent.key : false;
+    var clash = cols.filter(function (c) { return (c.data.parentCollection || false) === parentKey && str(c.data.name).toLowerCase() === name.toLowerCase(); })[0];
+    if (clash) die("A collection named \"" + clash.data.name + "\" already exists there (" + clash.key + ").");
+    io.out("PLAN new collection: " + name + (parent ? " (inside " + parent.data.name + ")" : " (top level)"));
+    if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to create it."); return; }
+    guardWrite(io);
+    var r = zotero(io, "POST", "/" + lib + "/collections", { body: [{ name: name, parentCollection: parentKey }] });
+    var made = (r.data.successful || {})["0"];
+    if (!made) die("Zotero did not create the collection.");
+    io.out("Created " + made.key + "  " + name);
+  }
+
+  // Formatted references from Zotero's own citation styles (or BibTeX/RIS).
+  function cmdCite(io, rest) {
+    var lib = getLibrary(io), a = parseArgs(rest);
+    var style = a.opts["--style"] || "apa", format = a.opts["--format"] || "text";
+    if (["text", "bibtex", "ris"].indexOf(format) < 0) die("--format must be text, bibtex or ris.");
+    var keys = a.words.slice();
+    if (a.opts["--collection"]) {
+      var coll = resolveCollection(getCollections(io, lib), a.opts["--collection"]).key;
+      cachedItems(syncCache(io, lib)).forEach(function (it) { if (it.collections.indexOf(coll) >= 0 && keys.indexOf(it.key) < 0) keys.push(it.key); });
+    }
+    if (!keys.length) die("Usage: cite ITEMKEY [ITEMKEY ...] | --collection KEY-or-name  [--style apa] [--format text|bibtex|ris]");
+    var lines = [], blocks = [];
+    for (var i = 0; i < keys.length; i += 50) {
+      var q = "/" + lib + "/items?itemKey=" + keys.slice(i, i + 50).join(",") +
+        (format === "text" ? "&format=bib&style=" + enc(style) : "&format=" + format);
+      var r = zotero(io, "GET", q, { raw: true, text: true });
+      if (r.status === 400 && format === "text") die("Zotero does not know the citation style \"" + style + "\". Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association).");
+      if (r.status >= 400) die("Zotero error " + r.status + ". " + explainStatus(r.status));
+      if (format === "text") {
+        str(r.data).split(/<div class="csl-entry"[^>]*>/).slice(1).forEach(function (part) {
+          var t = part.replace(/<\/?(i|em)>/g, "*").replace(/<\/?(b|strong)>/g, "**").replace(/<\/div>/g, " ").replace(/<[^>]+>/g, "");
+          t = htmlDecode(t).replace(/\s+/g, " ").trim();
+          if (t) lines.push(t);
+        });
+      } else if (str(r.data).trim()) blocks.push(str(r.data).replace(/\r\n/g, "\n").trim());
+    }
+    if (format === "text") {
+      if (keys.length > 50) lines.sort(ordinal);
+      lines.forEach(function (l) { io.out(l); });
+    } else io.out(blocks.join("\n\n"));
+  }
+
+  // Checks the [@ITEMKEY] citations in a note: every source must be in the library, and read in full.
+  function cmdCheck(io, rest) {
+    var file = rest[0];
+    if (!file) die("Usage: check FILE   (a note in this project that cites sources as [@ITEMKEY] or [@ITEMKEY, p. 12])");
+    var text = io.readFile(file);
+    if (text === null) die("No file " + file + " in this project.");
+    var keys = [], re = /\[[^\[\]]*\]/g, m;
+    while ((m = re.exec(text)) !== null) {
+      var t = /@([2-9A-Z]{8})(?![A-Za-z0-9])/g, k;
+      while ((k = t.exec(m[0])) !== null) {
+        var ok = k[1].split("").every(function (ch) { return KEY_CHARS.indexOf(ch) >= 0; });
+        if (ok && keys.indexOf(k[1]) < 0) keys.push(k[1]);
+      }
+    }
+    if (!keys.length) { io.out("No citations like [@ABCD2345] found in " + file + "."); return; }
+    var c = syncCache(io, getLibrary(io)), n = { read: 0, abstract: 0, pull: 0, none: 0, missing: 0 };
+    keys.forEach(function (key) {
+      var it = own(c.items, key) ? c.items[key] : null;
+      if (!it) { n.missing++; io.out("NOT IN LIBRARY     " + key); return; }
+      var label = key + "  " + itemLabel(it);
+      if (hasTag(it, "read-full")) { n.read++; io.out("OK (read in full)  " + label); }
+      else if (hasTag(it, "abstract-only")) { n.abstract++; io.out("ABSTRACT ONLY      " + label); }
+      else if (hasTag(it, "to-pull")) { n.pull++; io.out("NOT READ (to-pull) " + label); }
+      else { n.none++; io.out("NO READ STATUS     " + label); }
+    });
+    io.out("");
+    io.out(keys.length + " sources cited: " + n.read + " read in full, " + n.abstract + " abstract only, " + n.pull + " not read yet, " +
+      n.none + " without a status, " + n.missing + " not in the library.");
+  }
+
+  // Where to find each item's PDF: in pdfs/ or in the local Zotero storage.
+  function cmdPdf(io, rest) {
+    if (!rest.length) die("Usage: pdf ITEMKEY [ITEMKEY ...]");
+    var lib = getLibrary(io), c = syncCache(io, lib), cfg = config(io);
+    var dataDir = str(cfg.zoteroDataDir || (str(io.home).replace(/\\/g, "/") + "/Zotero")).replace(/\\/g, "/");
+    var local = (io.listDir("pdfs") || []).slice().sort(ordinal);
+    rest.forEach(function (key) {
+      var it = own(c.items, key) ? c.items[key] : null;
+      if (!it) { io.out("NOT IN LIBRARY " + key); return; }
+      var found = false;
+      local.filter(function (f) { return f.indexOf(key + "_") === 0 || f === key + ".pdf"; }).forEach(function (f) { found = true; io.out("IN PROJECT     " + key + "  pdfs/" + f); });
+      getAll(io, lib, "/items/" + key + "/children").forEach(function (ch) {
+        var d = ch.data || {};
+        if (d.itemType !== "attachment" || d.contentType !== "application/pdf") return;
+        found = true;
+        if (d.linkMode === "linked_file") {
+          var p = str(d.path).replace(/\\/g, "/");
+          io.out((io.fileExists(p) ? "IN ZOTERO      " + key + "  " : "LINKED, MISSING " + key + "  ") + p);
+        } else if (d.linkMode === "imported_file" || d.linkMode === "imported_url") {
+          var path = dataDir + "/storage/" + ch.key + "/" + str(d.filename);
+          if (io.fileExists(path)) io.out("IN ZOTERO      " + key + "  " + path);
+          else io.out("NOT SYNCED     " + key + "  " + str(d.filename) + " (Zotero has it, but it is not in " + dataDir + "/storage on this computer: open Zotero and let it sync)");
+        }
+      });
+      if (!found) io.out("NO PDF         " + key + "  " + itemLabel(it) + "  (try: fetch-oa " + key + ")");
+    });
+  }
+
+  // Downloads legal open-access copies (found by OpenAlex) into pdfs/.
+  function cmdFetchOa(io, rest) {
+    if (!rest.length) die("Usage: fetch-oa ITEMKEY-or-DOI [ITEMKEY-or-DOI ...]");
+    var cfg = io.readConfig(), c = cfg && cfg.library && io.hasKey("zotero") ? syncCache(io, cfg.library) : { items: {} };
+    var dois = doiIndex(c), local = io.listDir("pdfs") || [];
+    rest.forEach(function (arg) {
+      var key = own(c.items, arg) ? arg : null, doi;
+      if (key) {
+        doi = normDoi(c.items[key].DOI);
+        if (!doi) { io.out("NO DOI         " + key + "  " + itemLabel(c.items[key]) + "  (find the PDF by hand)"); return; }
+      } else {
+        doi = normDoi(arg);
+        if (!/^10\.\S+\/\S+$/.test(doi)) { io.out("NOT FOUND      " + arg + " (not a DOI, and no item with this key in the library)"); return; }
+        key = dois[doi] || null;
+      }
+      var it = key ? c.items[key] : null;
+      var name = key ? key + "_" + asciiName(it.creator) + it.year : doi.replace(/[^a-z0-9.]+/g, "_");
+      var file = "pdfs/" + name + ".pdf";
+      if (local.indexOf(name + ".pdf") >= 0) { io.out("ALREADY        " + file); return; }
+      var w = openalex(io, "/works/doi:" + enc(doi) + "?select=id,doi,best_oa_location,locations,primary_location", true);
+      if (!w) { io.out("NOT IN OPENALEX doi:" + doi); return; }
+      var urls = [], landing = "";
+      [w.data.best_oa_location].concat(w.data.locations || []).forEach(function (l) {
+        if (l && l.pdf_url && urls.indexOf(l.pdf_url) < 0) urls.push(l.pdf_url);
+        if (l && l.is_oa && l.landing_page_url && !landing) landing = l.landing_page_url;
+      });
+      if (!urls.length) { io.out("NO OPEN COPY   doi:" + doi + (landing ? "  (open-access page: " + landing + ")" : "  (paywalled? tag it to-pull and download it through your library)")); return; }
+      for (var i = 0; i < urls.length; i++) {
+        if (io.download(urls[i], file).isPdf) { io.out("SAVED          " + file + "  (from " + urls[i].replace(/^https?:\/\/([^\/]+).*$/, "$1") + ")"); return; }
+      }
+      io.out("COULD NOT DOWNLOAD doi:" + doi + "  open " + (landing || urls[0]) + " in your browser and save the PDF as " + file);
+    });
+  }
+
+  function cmdSearch(io, rest) {
+    // An argument with spaces is an exact phrase ("politics of hope"): the quotes are added here, because some shells drop them.
+    var a = parseArgs(rest), q = a.words.map(function (w) { w = w.trim(); return /\s/.test(w) && !/^".*"$/.test(w) ? "\"" + w + "\"" : w; }).join(" ").trim();
+    if (!q) die("Usage: search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]");
+    var limit = getLimit(a, 20, 100), filters = [];
+    ["--from", "--to"].forEach(function (o) {
+      if (a.opts[o] === undefined) return;
+      if (!/^\d{4}$/.test(a.opts[o])) die(o + " must be a year, like 2015.");
+      filters.push(o === "--from" ? "from_publication_date:" + a.opts[o] + "-01-01" : "to_publication_date:" + a.opts[o] + "-12-31");
+    });
+    if (a.opts["--type"]) filters.push("type:" + enc(a.opts["--type"]));
+    var sortName = a.opts["--sort"] || "relevance";
+    if (["relevance", "cited", "newest"].indexOf(sortName) < 0) die("--sort must be relevance, cited or newest.");
+    var sort = { relevance: "", cited: "cited_by_count:desc", newest: "publication_date:desc" }[sortName];
+    var path = "/works?search=" + enc(q) + "&per_page=" + limit + "&select=" + WORK_FIELDS +
+      (filters.length ? "&filter=" + filters.join(",") : "") + (sort ? "&sort=" + sort : "");
+    var dois = libraryDoisIfAvailable(io), r = openalex(io, path, false), results = r.data.results || [];
+    io.out(str(r.data.meta && r.data.meta.count) + " works found for \"" + q + "\"; showing " + results.length + "." + searchesLeft(r.headers));
+    results.forEach(function (w, i) { io.out(formatWork(w, i + 1, dois)); });
+  }
+
+  function cmdCitedBy(io, rest) {
+    var a = parseArgs(rest);
+    if (a.words.length !== 1) die("Usage: cited-by DOI [--limit N]");
+    var limit = getLimit(a, 25, 100), w = workByDoi(io, a.words[0], "id,display_name,cited_by_count");
+    var dois = libraryDoisIfAvailable(io);
+    var r = openalex(io, "/works?filter=cites:" + shortId(w.id) + "&sort=cited_by_count:desc&per_page=" + limit + "&select=" + WORK_FIELDS, false);
+    var results = r.data.results || [];
+    io.out("\"" + clean(w.display_name) + "\" is cited by " + str(r.data.meta && r.data.meta.count) + " works in OpenAlex; showing the " + results.length + " most cited.");
+    results.forEach(function (x, i) { io.out(formatWork(x, i + 1, dois)); });
+  }
+
+  function cmdReferences(io, rest) {
+    var a = parseArgs(rest);
+    if (a.words.length !== 1) die("Usage: references DOI [--limit N]");
+    var limit = getLimit(a, 100, 500), w = workByDoi(io, a.words[0], "id,display_name,referenced_works");
+    var ids = (w.referenced_works || []).map(shortId);
+    if (!ids.length) { io.out("OpenAlex lists no references for \"" + clean(w.display_name) + "\"."); return; }
+    var dois = libraryDoisIfAvailable(io), works = [];
+    for (var i = 0; i < ids.length; i += 50) {
+      works = works.concat(openalex(io, "/works?filter=openalex_id:" + ids.slice(i, i + 50).join("%7C") + "&per_page=50&select=" + WORK_FIELDS, false).data.results || []);
+    }
+    works.sort(function (x, y) { return (y.cited_by_count || 0) - (x.cited_by_count || 0) || ordinal(shortId(x.id), shortId(y.id)); });
+    works = works.slice(0, limit);
+    io.out("\"" + clean(w.display_name) + "\" has " + ids.length + " references in OpenAlex; showing " + works.length + ", most cited first.");
+    works.forEach(function (x, j) { io.out(formatWork(x, j + 1, dois)); });
   }
 
   function help(io) {
     [
-      "Commands (run as  " + io.cmd + " <command>):",
+      "Commands (run as  " + io.cmd + " <command>). --collection takes a collection's key or its name.",
       "  setup                       one time: enter your key (hidden) and choose the library",
       "                              (" + io.setupHint.toLowerCase() + " instead of typing this)",
       "  test                        check the connection (read only)",
+      "Your library (read only):",
       "  collections                 list collections with their keys",
-      "  list [--collection KEY] [--tag NAME]",
+      "  list [--collection C] [--tag NAME]",
       "                              list items",
-      "  has DOI [DOI ...]           say which DOIs are already in the library",
-      "  add-doi DOI [DOI ...] [--collection KEY] [--yes]",
+      "  has DOI-or-title [...]      say which papers are already in the library",
+      "  pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage",
+      "  cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]",
+      "                              formatted references, made by Zotero",
+      "  check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?",
+      "Finding papers (OpenAlex; read only):",
+      "  search WORDS [--from YEAR] [--to YEAR] [--type T] [--sort relevance|cited|newest] [--limit N]",
+      "  cited-by DOI [--limit N]    newer works that cite this one (most cited first)",
+      "  references DOI [--limit N]  the works this one cites",
+      "  fetch-oa ITEMKEY-or-DOI [...]",
+      "                              save legal open-access PDFs into pdfs/",
+      "Changing your library (preview first; writes only with --yes):",
+      "  add-doi DOI [DOI ...] [--collection C] [--yes]",
       "                              look each DOI up on Crossref, preview, and add with --yes",
       "                              (journal articles, book chapters, conference papers,",
       "                              preprints, books)",
-      "  file ITEMKEY [ITEMKEY ...] --collection KEY [--yes]",
+      "  file ITEMKEY [ITEMKEY ...] --collection C [--yes]",
       "                              put items already in the library into a collection",
-      "                              (keeps their other collections; makes no copies).",
-      "                              Preview unless --yes.",
+      "                              (keeps their other collections; makes no copies)",
       "  tag ITEMKEY tag [tag ...] [--yes]",
-      "                              add tags such as read-full, abstract-only, to-pull",
-      "                              (adds only; never removes). Preview unless --yes.",
+      "                              add tags (adds only; never removes)",
+      "  status read-full|abstract-only|to-pull ITEMKEY [...] [--yes]",
+      "                              set the reading status (replaces the other two status tags)",
+      "  new-collection NAME [--parent C] [--yes]",
+      "                              create a collection",
       "There is no delete command.",
     ].forEach(function (l) { io.out(l); });
   }
 
   // ---------------------------------------------------------------- setup (the key is already saved by setup-mac.command)
   function reachableLibraries(io) {
-    var r = zotero(io, "GET", "/keys/current", null, null, true);
+    var r = zotero(io, "GET", "/keys/current", { raw: true });
     if (r.status === 403 || r.status === 404) die("Zotero did not accept this key. Check that it was copied completely, or make a new one at https://www.zotero.org/settings/keys, then run setup again.");
     if (r.status >= 400) die("Zotero error " + r.status + ". " + explainStatus(r.status));
     var info = r.data;
@@ -339,9 +716,9 @@ var ZoteroCore = (function () {
     var groups = zotero(io, "GET", "/users/" + uid + "/groups").data || [], hidden = 0;
     groups.forEach(function (g) {
       var gid = String(g.id);
-      var probe = zotero(io, "GET", "/groups/" + gid + "/items/top?limit=1", null, null, true);
+      var probe = zotero(io, "GET", "/groups/" + gid + "/items/top?limit=1", { raw: true });
       if (probe.status > 0 && probe.status < 400) {
-        libs.push({ path: "groups/" + gid, name: "Group: " + g.data.name, write: perGroup.hasOwnProperty(gid) ? perGroup[gid] : allWrite });
+        libs.push({ path: "groups/" + gid, name: "Group: " + g.data.name, write: own(perGroup, gid) ? perGroup[gid] : allWrite });
       } else hidden++;
     });
     if (!libs.length) die("This key cannot see any library. Edit the key at https://www.zotero.org/settings/keys and allow library access.");
@@ -364,13 +741,13 @@ var ZoteroCore = (function () {
     var libs = reachableLibraries(io).libs;
     var idx = /^\s*\d+\s*$/.test(str(pick)) ? parseInt(pick, 10) : 0;
     if (idx < 1 || idx > libs.length) die("Please run setup again and type one of the numbers shown.");
-    var chosen = libs[idx - 1];
-    io.writeConfig({ library: chosen.path, name: chosen.name });
+    var chosen = libs[idx - 1], old = io.readConfig() || {}, cfg = { library: chosen.path, name: chosen.name, write: chosen.write };
+    if (old.zoteroDataDir) cfg.zoteroDataDir = old.zoteroDataDir;
+    io.writeConfig(cfg);
     var r = zotero(io, "GET", "/" + chosen.path + "/items/top?limit=1");
     io.out("");
     io.out("Done. Connected to: " + chosen.name + " - " + str(r.headers["total-results"]) + " items.");
     if (!chosen.write) io.out("This key is read-only, so Claude can look things up but not add items. That is the safe default.");
-    io.out("You can now close this window and talk to Claude in VS Code.");
   }
 
   function run(io, command, rest) {
@@ -382,6 +759,15 @@ var ZoteroCore = (function () {
       case "add-doi": return cmdAddDoi(io, rest);
       case "file": return cmdFile(io, rest);
       case "tag": return cmdTag(io, rest);
+      case "status": return cmdStatus(io, rest);
+      case "new-collection": return cmdNewCollection(io, rest);
+      case "cite": return cmdCite(io, rest);
+      case "check": return cmdCheck(io, rest);
+      case "pdf": return cmdPdf(io, rest);
+      case "fetch-oa": return cmdFetchOa(io, rest);
+      case "search": return cmdSearch(io, rest);
+      case "cited-by": return cmdCitedBy(io, rest);
+      case "references": return cmdReferences(io, rest);
       case "setup-libraries": return setupLibraries(io);
       case "setup-choose": return setupChoose(io, rest[0]);
       case "setup": io.out(io.setupHint + " (it asks for the key hidden and saves it in this Mac's Keychain)."); return;
@@ -389,7 +775,7 @@ var ZoteroCore = (function () {
     }
   }
 
-  return { run: run, crossrefItem: crossrefItem, normDoi: normDoi, ZError: ZError };
+  return { run: run, crossrefItem: crossrefItem, normDoi: normDoi, normTitle: normTitle, ZError: ZError };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = ZoteroCore;

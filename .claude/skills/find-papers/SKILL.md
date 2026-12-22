@@ -1,0 +1,45 @@
+---
+name: find-papers
+description: Search for papers with OpenAlex, follow citations from key papers, check what is already in Zotero, and add new papers after the user approves a preview. Use when the user asks to find, search for or add papers, or to "snowball" from a paper.
+---
+
+# Find papers
+
+`zotero` below means `.\zotero.cmd` (Windows) or `./zotero.sh` (Mac).
+
+## Search (OpenAlex, free, read only)
+- `zotero search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]`
+- Keep the default order (relevance). `--sort cited` on a broad query returns famous papers from other fields; use it only after narrowing with a phrase and years.
+- An argument with spaces is searched as an exact phrase: `zotero search "politics of hope" democracy`.
+- Each result line ends with `doi:...` (or `openalex:W...` when it has no DOI) and `[IN LIBRARY KEY]` when the user already has it.
+- Without an OpenAlex key, everyone on the user's network shares about 100 searches a day (the first line shows how many are left). Search with purpose: a few well-built queries, not many small ones. If the allowance runs out, the message says how to get a free key; the user adds it by running setup again. Never ask for the key in chat.
+
+## Snowball from key papers
+- `zotero references DOI`: what a paper cites (older work it builds on), most cited first.
+- `zotero cited-by DOI`: newer work citing it, most cited first. Good for "what happened since".
+
+## Record candidates
+Write `notes/02_candidates.md` (or the next number): one line per paper with author, year, title, DOI or OpenAlex ID, and one line on why it might matter for the question. Group by theme. Mark the ones already in the library.
+
+Scoping and systematic reviews: also record every search in `notes/search_log.md`:
+
+| Date | Source | Query (exactly as run) | Filters | Results | Notes |
+|---|---|---|---|---|---|
+
+Searches the user runs in other databases go in the same table (they export the results as RIS or CSV into this folder; read the file from there).
+
+## Check before adding
+- `zotero has DOI-or-title ...`: "IN LIBRARY", "SIMILAR" (probably the same paper with a slightly different title: ask), or "MISSING".
+- **Never fabricate.** OpenAlex and Crossref records are what exists; do not "complete" a citation from memory. If a paper the user mentions cannot be found, say so.
+- Works without a DOI (`openalex:W...`): `add-doi` cannot add them. Give the user the details to add by hand in Zotero, or look for a DOI on the publisher's page.
+
+## Add (only with the user's approval)
+1. `zotero add-doi DOI [DOI ...] --collection "NAME"`: a preview. It skips papers already in the library (by DOI or identical title) and says how to file them instead.
+2. Show the preview; compare it with what the user expects (title, authors, year, journal).
+3. After a clear yes: the same command with `--yes`. Then `zotero has` to confirm.
+4. Papers already in the library but not in the collection: `zotero file ITEMKEY ... --collection "NAME"` (preview, then `--yes`).
+5. New papers have no reading status yet. Mark them `to-pull` when the PDF still has to be found: `zotero status to-pull KEY ... --yes` (after the user's yes).
+
+If the key is read-only, the preview says so and lists the DOIs for Zotero's magic wand (Add Item by Identifier): give the user that list.
+
+Update `notes/STATUS.md` (numbers, next steps) when done.
