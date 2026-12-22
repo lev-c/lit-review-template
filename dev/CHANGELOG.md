@@ -1,0 +1,86 @@
+# Changelog: literature-review template
+
+## 2026-12-22 (gaps, highlights, tests on a real Mac)
+- New command `gaps --collection C | KEY ... [--min 2] [--limit 20]` in both helpers: looks up the papers in OpenAlex (filter `doi:`, 50
+  per request; a DOI with `,` or `|` on its own), counts the works they cite, and lists those cited by at least N of them that are not in
+  the library (by DOI or title), ranked by how many cite them, with the citing keys. At most 200 candidates are checked.
+- New command `highlights KEY ... | --collection C`: the user's annotations from Zotero's PDF reader (children of each attachment: type,
+  colour name, page label, text, comment; in reading order) and child notes as plain text.
+- New command `fulltext KEY ...`: Zotero's full-text index of the item's PDF (`/items/ATT/fulltext`) saved as
+  `pdfs/KEY_zotero-text.txt`, with the pages covered. `pdf` suggests it for NOT SYNCED; `pdf` and `missing-pdfs` count only `.pdf` files
+  in `pdfs/`. The Windows helper reads that response with a JSON reader without the 2 MB limit.
+- Skills: find-papers (gaps), read-paper (fulltext; highlights kept apart from the paper's content in the note). CLAUDE.md, README, settings.
+- Tests moved into the template repository as `dev/` (left out of the downloads). New `.github/workflows/tests.yml`: on GitHub's Mac the
+  real Mac helper runs every scenario against the mock and must agree with the stand-in (`REAL_MAC=1`, temporary keychain); on Windows the
+  Windows helper against the stand-in. 3 new scenarios (36 in all).
+
+## 2026-12-22 (sorting the library)
+- New commands in both helpers: `unfile KEY ... --collection C` (out of one collection; stays in the library), `move KEY ... --from A --to B`,
+  `rename-collection C NEW NAME`, `move-collection C --parent P | --top` (refuses a collection inside itself or its own sub-collections, and
+  same-named siblings), `details KEY ... | --collection C` (abstract, type, publication, DOI, collections, tags). All writes preview first.
+  Still no delete command, for items or collections.
+- Faster bulk changes: `file`, `unfile`, `move` and `status` send up to 50 items per request (Zotero's batch `POST /items` with each item's
+  key and version and only the changed field); a stale item is reported as `FAILED KEY : ... (it changed in the meantime; run the command again)`
+  and the others still go through. The write token is now sent only when creating (`add-doi`, `new-collection`).
+- New skill organize-library: reads abstracts, writes `notes/library_plan.md` with a reason per paper, applies only the approved parts, leaves
+  empty collections for the user to delete. CLAUDE.md, README and settings (new commands allowed; `--yes` still asks) updated.
+- Tests: the mock takes batch updates with per-object version checks (and `/__stale` to force a 412); 7 new scenarios (33 in all, both
+  helpers agree), including 60 items in two requests with one stale item. Mac checklist: B11b-B11f, C7.
+
+## 2026-12-22 (paywalled papers)
+- New command `missing-pdfs [--collection C] [--style S]` in both helpers: the items with no PDF in Zotero (any PDF attachment except web
+  links, found with one paged `items?itemType=attachment` request) or in `pdfs/`, each with its full reference (Zotero's `include=bib,data`,
+  batches of 50) and a link: the DOI (only characters that break links encoded), else the item's web address. Optional `"proxy"` prefix in
+  `zotero.json` (e.g. EZproxy `.../login?url=`) for off-campus institutional access; setup keeps it (and `zoteroDataDir`).
+- Behaviour: paywalled papers Claude finds are listed with DOI links and added to Zotero only if the user asks; `to-pull` only with the user's
+  agreement (find-papers, read-paper, CLAUDE.md, README).
+- Tests: 2 new scenarios (26 in all, both helpers agree); the Mac-layer and Windows setup checks keep `proxy`.
+
+## 2026-12-22 (version 2026-12-22: research features)
+- New commands in both helpers: `search`, `cited-by`, `references` (OpenAlex), `fetch-oa` (legal open-access PDFs into `pdfs/`, kept only if
+  they are PDFs), `pdf` (where each PDF is: `pdfs/` or Zotero's storage; `zoteroDataDir` in `zotero.json` overrides `~/Zotero`), `status`
+  (swaps the reading-status tag, keeps the others and their types), `new-collection`, `cite` (Zotero's own styles; text, BibTeX, RIS; batches of
+  50), `check` (`[@ITEMKEY]` citations in a note against the library and reading status).
+- `has` also matches titles (case, accents and punctuation ignored; "SIMILAR" for one title inside another); `add-doi` skips identical titles.
+  `--collection`/`--parent` take a name or a key (ambiguous names refused). Search arguments with spaces are exact phrases (quotes added by the
+  helper, because PowerShell drops them).
+- Read-only keys: setup records `write` in `zotero.json`; previews say so and `--yes` stops with the manual route (DOIs for Zotero's magic wand).
+- Local index `.zotero-cache.json`: full download once, then `format=versions` and only changed items. Zotero 429: waits (Retry-After, at most
+  30 s) and retries twice. Optional OpenAlex key: setup offers it (Windows `openalex.dat`, DPAPI; Mac Keychain account `openalex-api-key`); sent as
+  `Authorization: Bearer` to OpenAlex only. Message with https://openalex.org/settings/api when the free allowance is used up.
+- Windows helper rewritten around `HttpWebRequest` (status codes and headers without exceptions); setup reports a refused key clearly.
+- Skills in `.claude/skills/`: start-review (incl. narrative/scoping/systematic), find-papers, screen (criteria, reasons, PRISMA counts),
+  read-paper (per-paper notes `notes/papers/KEY.md`), synthesize, cite-and-export, update-template. `CLAUDE.md` shortened to rules + skill map.
+  New `notes/STATUS.md` (kept up to date each session; tracked in git), brief has type of review, criteria and where to search; `VERSION`.
+- README: can/cannot table, example session, OpenAlex key, privacy of notes, updating, new troubleshooting rows (all links full https).
+- Settings: the new commands allowed (`--yes` still asks), `Read(~/Zotero/storage/**)`, deny `*openalex-api-key*`.
+- Tests: new `test-commands.js` (both helpers, 24 scenarios, identical output and requests), `mock-server.js` (Zotero, OpenAlex, Crossref,
+  downloads), `mac-shim.js`; `test-core.js` reduced to real Crossref; `test-mac-layer.js` rewritten.
+- Verified: all tests pass on Windows; real OpenAlex search, references and fetch-oa from the Windows helper; Windows setup with scripted
+  answers (typed key, read-only library, OpenAlex key saved, wrong key refused). Real-world finding: `--sort cited` on broad words returns
+  unrelated famous papers, so the find-papers skill recommends relevance order and phrases.
+- Not verified: real Zotero writes of the new commands (`status`, `new-collection`), `pdf` against a real Zotero storage folder, and anything on a
+  real Mac (see `mac-test-checklist.md`, section B).
+
+## 2026-12-22 (Mac support)
+- Both setups show the Zotero keys page (https://www.zotero.org/settings/keys) near the top, before any question; every message gives the full, clickable link.
+- Setup files named by system so users know which to double-click: `setup-windows.bat` (was `setup.bat`) and `setup-mac.command`; all messages, docs, tests and packaging updated.
+- Mac helper with nothing to install: `zotero.sh` -> `tools/zotero-mac.js` (macOS's built-in JavaScript for Automation) with the logic in
+  `tools/zotero-core.js`; web requests with `curl`; the key in the Keychain (service `zotero-claude`, account `zotero-api-key`), piped from
+  `security` into curl's configuration so it never appears in a command line. Same commands, messages and preview/`--yes` rules as `zotero.ps1`.
+- `setup-mac.command` (double-click): saves the key with `security add-generic-password ... -w` (the Mac asks for it, hidden), lists the reachable
+  libraries, writes `zotero.json`; clears the quarantine flag and makes the scripts executable.
+- `.claude/settings.json`: `./zotero.sh` commands (allow; `--yes` asks); deny rules for the Keychain item, `find-generic-password`, `dump-keychain`,
+  `osascript` and running `zotero-mac.js` directly. `CLAUDE.md` and `README.md` cover both systems. `.gitattributes` keeps Mac scripts LF.
+- `zotero.ps1` setup text pointed to a nonexistent `START_HERE.md`; now `README.md`.
+- New development folder `lit-review-dev/` (tests, packaging into a Windows and a Mac zip, Mac checklist).
+- Verified on Windows: `test-core.js` (Crossref records identical to `zotero.ps1` for 7 DOIs: article, preprint, 2 books, edited book, chapter,
+  conference paper; help text identical; all commands against a simulated library incl. paging, `file`, `tag` types, errors);
+  `test-mac-layer.js` (all commands through real curl/bash with stand-ins for macOS; key never in a command line; temp files removed);
+  both zips list and extract correctly with the Mac scripts executable.
+- Not verified: anything on a real Mac (JXA, Keychain prompts, `setup-mac.command`, Gatekeeper); real writes to Zotero from either helper's
+  `file` command. See `mac-test-checklist.md`.
+
+## 2026-12-22 (`file` command)
+- `zotero.ps1 file ITEMKEY ... --collection KEY [--yes]`: puts existing items into a collection (keeps other collections, no copies, refuses
+  notes/attachments, version check). `add-doi` points to it for DOIs already in the library. `CLAUDE.md`, `README.md`, settings updated.

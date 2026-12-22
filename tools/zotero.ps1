@@ -37,7 +37,7 @@ $Utf8      = New-Object Text.UTF8Encoding $false
 $StatusTags   = @('read-full', 'abstract-only', 'to-pull')
 $KeyChars     = '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ'
 $WorkFields   = 'id,doi,display_name,publication_year,authorships,primary_location,cited_by_count,open_access,type'
-$ValueOptions = @('--collection', '--tag', '--parent', '--style', '--format', '--from', '--to', '--type', '--limit', '--sort')
+$ValueOptions = @('--collection', '--tag', '--parent', '--style', '--format', '--from', '--to', '--type', '--limit', '--sort', '--min')
 $ReadOnlyNote = 'Note: this project''s Zotero key can only read, so --yes will not work. Make the change by hand in Zotero, ' +
     'or give the key write access at https://www.zotero.org/settings/keys and run setup again.'
 $OaBudget = 'OpenAlex''s free daily allowance is used up (without a key it is shared by everyone on this network). ' +
@@ -904,6 +904,8 @@ function Cmd-Cite {
 }
 
 # A DOI as a web address (only the characters that would break a link are encoded).
+# A PDF in pdfs/ for this item: KEY.pdf or KEY_anything.pdf.
+function Local-Pdf([string]$Name, [string]$Key) { return ($Name -match '\.pdf$' -and ($Name.StartsWith($Key + '_', [StringComparison]::Ordinal) -or $Name -ceq "$Key.pdf")) }
 function Doi-Link([string]$Doi) {
     $sb = New-Object Text.StringBuilder
     foreach ($c in $Doi.ToCharArray()) {
@@ -928,7 +930,7 @@ function Cmd-MissingPdfs {
     $local = if (Test-Path -LiteralPath $pdfDir) { @(Get-ChildItem -LiteralPath $pdfDir -Force | ForEach-Object { $_.Name }) } else { @() }
     $missing = @($items | Where-Object {
         $k = [string]$_.key
-        -not $have.ContainsKey($k) -and -not (@($local | Where-Object { $_.StartsWith($k + '_', [StringComparison]::Ordinal) -or $_ -ceq "$k.pdf" }).Count)
+        -not $have.ContainsKey($k) -and -not (@($local | Where-Object { Local-Pdf $_ $k }).Count)
     })
     $where = if ($coll) { "in $($coll.data.name)" } else { 'in the library' }
     if ($missing.Count -eq 0) { Say "Every item $where has a PDF ($($items.Count) items)."; return }
@@ -1006,7 +1008,7 @@ function Cmd-Pdf {
         if (-not $items.ContainsKey($key)) { Say "NOT IN LIBRARY $key"; continue }
         $it = $items[$key]
         $found = $false
-        foreach ($f in $local) { if ($f.StartsWith($key + '_', [StringComparison]::Ordinal) -or $f -ceq "$key.pdf") { $found = $true; Say "IN PROJECT     $key  pdfs/$f" } }
+        foreach ($f in $local) { if (Local-Pdf $f $key) { $found = $true; Say "IN PROJECT     $key  pdfs/$f" } }
         foreach ($ch in (Get-All $lib "/items/$key/children")) {
             $d = $ch.data
             if ($d.itemType -cne 'attachment' -or $d.contentType -cne 'application/pdf') { continue }
@@ -1018,10 +1020,129 @@ function Cmd-Pdf {
                 $found = $true
                 $path = "$dataDir/storage/$($ch.key)/$($d.filename)"
                 if (Test-Path -LiteralPath $path -PathType Leaf) { Say "IN ZOTERO      $key  $path" }
-                else { Say "NOT SYNCED     $key  $($d.filename) (Zotero has it, but it is not in $dataDir/storage on this computer: open Zotero and let it sync)" }
+                else { Say "NOT SYNCED     $key  $($d.filename) (Zotero has it, but it is not in $dataDir/storage on this computer: open Zotero and let it sync, or try: fulltext $key)" }
             }
         }
         if (-not $found) { Say "NO PDF         $key  $(Item-Label $it)  (try: fetch-oa $key)" }
+    }
+}
+
+# The user's own highlights, comments and notes on items, from Zotero (annotations made in Zotero's PDF reader, and child notes).
+$Colors = @{ '#ffd400' = 'yellow'; '#ff6666' = 'red'; '#5fb236' = 'green'; '#2ea8e5' = 'blue'; '#a28ae5' = 'purple'; '#e56eee' = 'magenta'
+    '#f19837' = 'orange'; '#aaaaaa' = 'gray' }
+function One-Line($s) { return (([string]$s) -replace '\s+', ' ').Trim() }
+function Note-Lines($Html) {
+    $s = [string]$Html -replace '(?i)<br\s*/?>', "`n" -replace '(?i)</(p|div|h[1-6]|li|blockquote|pre|tr)>', "`n" -replace '(?i)<li[^>]*>', '- '
+    return ,@((Clean-Text $s) -split "`n" | ForEach-Object { One-Line $_ } | Where-Object { $_ })
+}
+function Cmd-Highlights {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0 -and -not $a.Opts['--collection']) { Die 'Usage: highlights ITEMKEY [ITEMKEY ...] | --collection KEY-or-name' }
+    $lib = Get-Library
+    $items = Sync-Cache $lib
+    $keys = New-Object Collections.Generic.List[string]
+    foreach ($k in $a.Unique) { $keys.Add($k) }
+    if ($a.Opts['--collection']) {
+        $coll = [string](Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key
+        foreach ($it in (Sorted-Items $items)) {
+            if ($it.itemType -cne 'note' -and $it.itemType -cne 'attachment' -and (@($it.collections) -ccontains $coll) -and -not $keys.Contains([string]$it.key)) { $keys.Add([string]$it.key) }
+        }
+    }
+    for ($n = 0; $n -lt $keys.Count; $n++) {
+        $k = $keys[$n]
+        if ($n) { Say '' }
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        Say "$k  $(Item-Label $items[$k])"
+        $found = $false
+        $children = Get-All $lib "/items/$k/children"
+        foreach ($ch in $children) {
+            $d = $ch.data
+            if ($d.itemType -cne 'attachment') { continue }
+            $anns = @((Get-All $lib "/items/$($ch.key)/children") | Where-Object { $_.data -and $_.data.itemType -ceq 'annotation' })
+            if ($anns.Count -eq 0) { continue }
+            $found = $true
+            if ($anns.Count -gt 1) {
+                $sk = [string[]]@($anns | ForEach-Object { [string]$_.data.annotationSortIndex + [char]0 + [string]$_.key })
+                $arr = [object[]]$anns
+                [Array]::Sort([Array]$sk, [Array]$arr, [Collections.IComparer][StringComparer]::Ordinal)
+                $anns = $arr
+            }
+            $fname = if ($d.filename) { [string]$d.filename } elseif ($d.title) { [string]$d.title } else { [string]$ch.key }
+            Say "  From ${fname}:"
+            foreach ($an in $anns) {
+                $x = $an.data
+                $type = [string]$x.annotationType
+                $hex = ([string]$x.annotationColor).ToLowerInvariant()
+                $color = if ($Colors.ContainsKey($hex)) { $Colors[$hex] } else { $hex }
+                $text = One-Line $x.annotationText
+                $comment = One-Line $x.annotationComment
+                $page = if ($x.annotationPageLabel) { [string]$x.annotationPageLabel } else { '?' }
+                $head = "    p. $page, " + $(if ($color) { "$color " } else { '' }) + $type
+                if ($type -ceq 'highlight' -or $type -ceq 'underline') {
+                    Say ($head + ': "' + $text + '"')
+                    if ($comment) { Say "      comment: $comment" }
+                } elseif ($type -ceq 'note' -or $type -ceq 'text') {
+                    Say ($head + ': ' + $(if ($comment) { $comment } elseif ($text) { $text } else { '(empty)' }))
+                } else {
+                    Say ($head + ' (a marked area or drawing: open it in Zotero to see it)')
+                    if ($comment) { Say "      comment: $comment" }
+                }
+            }
+        }
+        foreach ($ch in $children) {
+            if (-not $ch.data -or $ch.data.itemType -cne 'note') { continue }
+            $lines = Note-Lines $ch.data.note
+            if ($lines.Count -eq 0) { continue }
+            $found = $true
+            Say '  Note:'
+            foreach ($l in $lines) { Say "    $l" }
+        }
+        if (-not $found) { Say '  (no highlights, comments or notes in Zotero)' }
+    }
+}
+
+# Saves the text Zotero extracted from an item's PDF (Zotero's full-text index, synced between computers) as
+# pdfs/KEY_zotero-text.txt: for reading a paper whose PDF is not on this computer.
+function Parse-BigJson([string]$Text) {
+    # ConvertFrom-Json in Windows PowerShell refuses texts over about 2 MB; a whole book can be longer.
+    Add-Type -AssemblyName System.Web.Extensions
+    $js = New-Object Web.Script.Serialization.JavaScriptSerializer
+    $js.MaxJsonLength = [int]::MaxValue
+    return $js.DeserializeObject($Text)
+}
+function Cmd-Fulltext {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0) { Die 'Usage: fulltext ITEMKEY [ITEMKEY ...]' }
+    $lib = Get-Library
+    $items = Sync-Cache $lib
+    foreach ($k in $a.Unique) {
+        if (-not $items.ContainsKey($k)) { Say "NOT IN LIBRARY $k"; continue }
+        $it = $items[$k]
+        $pdfs = @((Get-All $lib "/items/$k/children") | Where-Object { $_.data -and $_.data.itemType -ceq 'attachment' -and $_.data.contentType -ceq 'application/pdf' })
+        if ($pdfs.Count -eq 0) { Say "NO PDF         $k  $(Item-Label $it)  (try: fetch-oa $k)"; continue }
+        $saved = $false
+        foreach ($p in $pdfs) {
+            $r = Invoke-Zotero GET "/$lib/items/$($p.key)/fulltext" -Raw -Text
+            if ($r.Status -eq 404) { continue }
+            if ($r.Status -ge 400) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
+            if (-not $r.Data) { continue }
+            $ft = Parse-BigJson $r.Data
+            if (-not ($ft -is [Collections.IDictionary])) { continue }
+            $text = if ($ft.ContainsKey('content')) { [string]$ft['content'] } else { '' }
+            $text = $text -replace "`r`n?", "`n"
+            if (-not $text.Trim()) { continue }
+            $file = "pdfs/${k}_zotero-text.txt"
+            Write-TextFile (In-Project $file) $text
+            $total = 0; $done = 0
+            if ($ft.ContainsKey('totalPages') -and $ft['totalPages']) { $total = [int]$ft['totalPages'] }
+            if ($ft.ContainsKey('indexedPages') -and $ft['indexedPages']) { $done = [int]$ft['indexedPages'] }
+            $pages = if (-not $total) { 'number of pages not known' } elseif ($done -ge $total) { "all $total pages" } else { "only $done of $total pages: Zotero indexed part of it" }
+            $fname = if ($p.data.filename) { [string]$p.data.filename } else { [string]$p.key }
+            Say "SAVED          $file  (Zotero's text of $fname, $pages)"
+            $saved = $true
+            break
+        }
+        if (-not $saved) { Say "NO TEXT        $k  $(Item-Label $it)  (Zotero has no text of its PDF: open the PDF once in Zotero on a computer that has it, and let it sync)" }
     }
 }
 
@@ -1124,6 +1245,116 @@ function Cmd-References {
     $arr = @($arr | Select-Object -First $limit)
     Say "`"$(Clean-Text $w.display_name)`" has $($ids.Count) references in OpenAlex; showing $($arr.Count), most cited first."
     for ($i = 0; $i -lt $arr.Count; $i++) { Say (Format-Work $arr[$i] ($i + 1) $dois) }
+}
+
+# Works cited by several of the given papers that are not in the library: what the user's reading points to but
+# they do not have yet. One OpenAlex request per 50 papers, and one per 50 works shown.
+function Cmd-Gaps {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0 -and -not $a.Opts['--collection']) { Die 'Usage: gaps --collection KEY-or-name | ITEMKEY [ITEMKEY ...] [--min N] [--limit N]' }
+    $limit = Get-Limit $a 20 100
+    $min = 2
+    if ($a.Opts.ContainsKey('--min')) {
+        $min = 0
+        if ($a.Opts['--min'] -match '^[0-9]+$') { [void][int]::TryParse($a.Opts['--min'], [ref]$min) }
+        if ($min -lt 1 -or $min -gt 1000) { Die '--min must be a number from 1 to 1000.' }
+    }
+    $lib = Get-Library
+    $items = Sync-Cache $lib
+    $keys = New-Object Collections.Generic.List[string]
+    if ($a.Opts['--collection']) {
+        $coll = [string](Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key
+        foreach ($it in (Sorted-Items $items)) {
+            if ($it.itemType -cne 'note' -and $it.itemType -cne 'attachment' -and (@($it.collections) -ccontains $coll)) { $keys.Add([string]$it.key) }
+        }
+    }
+    foreach ($k in $a.Unique) {
+        if ($keys.Contains($k)) { continue }
+        if ($items.ContainsKey($k)) { $keys.Add($k) } else { Say "NOT FOUND $k : no item with this key in the library" }
+    }
+    $byDoi = @{}
+    $dois = New-Object Collections.Generic.List[string]
+    $noDoi = New-Object Collections.Generic.List[string]
+    foreach ($k in $keys) {
+        $d = Norm-Doi $items[$k].DOI
+        if (-not $d) { $noDoi.Add($k) } elseif (-not $byDoi.ContainsKey($d)) { $byDoi[$d] = $k; $dois.Add($d) }
+    }
+    $seeds = @{}; $last = $null; $seedFields = 'id,doi,referenced_works'
+    $batchable = @($dois | Where-Object { $_ -notmatch '[,|]' })
+    for ($i = 0; $i -lt $batchable.Count; $i += 50) {
+        $part = @($batchable[$i..([Math]::Min($i + 50, $batchable.Count) - 1)] | ForEach-Object { Enc $_ }) -join '%7C'
+        $last = Invoke-OpenAlex "/works?filter=doi:$part&per_page=100&select=$seedFields"
+        foreach ($w in @(@($last.Data.results) | Where-Object { $null -ne $_ })) {
+            $d = Work-Doi $w
+            if ($d -and $byDoi.ContainsKey($d) -and -not $seeds.ContainsKey($d)) { $seeds[$d] = $w }
+        }
+    }
+    foreach ($d in @($dois | Where-Object { $_ -match '[,|]' })) {   # a DOI with , or | cannot go in a filter
+        $r = Invoke-OpenAlex ('/works/doi:' + (Enc $d) + "?select=$seedFields") -Allow404
+        if ($r) { $seeds[$d] = $r.Data }
+    }
+    $found = @($dois | Where-Object { $seeds.ContainsKey($_) })
+    $notFound = @($dois | Where-Object { -not $seeds.ContainsKey($_) } | ForEach-Object { $byDoi[$_] })
+    $left = if ($last) { Searches-Left $last.Headers } else { '' }
+    Say ("$($keys.Count) " + $(if ($keys.Count -eq 1) { 'item' } else { 'items' }) + ": $($found.Count) found in OpenAlex, $($noDoi.Count) without a DOI, $($notFound.Count) not in OpenAlex." + $left)
+    if ($noDoi.Count) { Say ('Without a DOI (add one in Zotero to include them): ' + ($noDoi -join ', ')) }
+    if ($notFound.Count) { Say ('Not in OpenAlex: ' + ($notFound -join ', ')) }
+    if ($found.Count -eq 0) { return }
+    $seedIds = @{}; $counts = @{}; $citers = @{}
+    $ids = New-Object Collections.Generic.List[string]
+    foreach ($d in $found) { $seedIds[(Short-Id $seeds[$d].id)] = $true }
+    foreach ($d in $found) {
+        $seen = @{}
+        foreach ($rw in @(@($seeds[$d].referenced_works) | Where-Object { $_ })) {
+            $id = Short-Id $rw
+            if (-not $id -or $seen.ContainsKey($id) -or $seedIds.ContainsKey($id)) { continue }
+            $seen[$id] = $true
+            if (-not $counts.ContainsKey($id)) { $counts[$id] = 0; $citers[$id] = New-Object Collections.Generic.List[string]; $ids.Add($id) }
+            $counts[$id] = $counts[$id] + 1
+            $citers[$id].Add($byDoi[$d])
+        }
+    }
+    $cand = @($ids | Where-Object { $counts[$_] -ge $min })
+    if ($cand.Count -gt 1) {
+        $sk = [string[]]@($cand | ForEach-Object { (1000000 - $counts[$_]).ToString('D7') + ' ' + $_ })
+        $ca = [string[]]$cand
+        [Array]::Sort([Array]$sk, [Array]$ca, [Collections.IComparer][StringComparer]::Ordinal)
+        $cand = @($ca)
+    }
+    $capped = $cand.Count -gt 200
+    $cand = @($cand | Select-Object -First 200)
+    $works = @()
+    for ($i = 0; $i -lt $cand.Count; $i += 50) {
+        $batch = $cand[$i..([Math]::Min($i + 50, $cand.Count) - 1)] -join '%7C'
+        $works += @(@((Invoke-OpenAlex "/works?filter=openalex_id:$batch&per_page=50&select=$WorkFields").Data.results) | Where-Object { $null -ne $_ })
+    }
+    $dIdx = Doi-Index $items; $tIdx = Title-Index $items; $inLib = 0
+    $keep = @()
+    foreach ($w in $works) {
+        $d = Work-Doi $w; $t = Norm-Title (Clean-Text $w.display_name)
+        if (($d -and $dIdx.ContainsKey($d)) -or ($t -and $tIdx.ContainsKey($t))) { $inLib++; continue }
+        if ($counts.ContainsKey((Short-Id $w.id))) { $keep += $w }
+    }
+    $works = @($keep)
+    if ($works.Count -gt 1) {
+        $sk = [string[]]@($works | ForEach-Object { $id = Short-Id $_.id
+            (1000000 - $counts[$id]).ToString('D7') + ' ' + (1000000000 - [long]$_.cited_by_count).ToString('D10') + ' ' + $id })
+        $wa = [object[]]$works
+        [Array]::Sort([Array]$sk, [Array]$wa, [Collections.IComparer][StringComparer]::Ordinal)
+        $works = @($wa)
+    }
+    $plus = if ($capped) { '+' } else { '' }
+    $capNote = if ($capped) { ' (Only the 200 cited most often were checked; raise --min to narrow.)' } else { '' }
+    Say "Together they cite $($ids.Count) other works. Cited by at least $min of them: $($cand.Count)$plus, of which $inLib are already in your library.$capNote"
+    if ($works.Count -eq 0) { Say "Nothing cited by at least $min of these papers is missing from your library."; return }
+    $shown = @($works | Select-Object -First $limit)
+    Say "Not in your library (showing $($shown.Count) of $($works.Count), most cited by these papers first):"
+    for ($j = 0; $j -lt $shown.Count; $j++) {
+        $by = $citers[(Short-Id $shown[$j].id)]
+        $list = @($by | Select-Object -First 5) -join ', '
+        $more = if ($by.Count -gt 5) { " +$($by.Count - 5) more" } else { '' }
+        Say ((Format-Work $shown[$j] ($j + 1) @{}) + "  [cited by $($by.Count): $list$more]")
+    }
 }
 
 # ---------------------------------------------------------------- setup (interactive; double-click setup-windows.bat)
@@ -1245,7 +1476,10 @@ Your library (read only):
   has DOI-or-title [...]      say which papers are already in the library
   details ITEMKEY [...] | --collection C
                               full details of items, with their abstracts
+  highlights ITEMKEY [...] | --collection C
+                              your highlights, comments and notes on items, from Zotero
   pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage
+  fulltext ITEMKEY [...]      save Zotero's text of an item's PDF in pdfs/ (when the PDF is not here)
   missing-pdfs [--collection C] [--style apa]
                               items without a PDF: full reference and a link to download it
   cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]
@@ -1255,6 +1489,8 @@ Finding papers (OpenAlex; read only):
   search WORDS [--from YEAR] [--to YEAR] [--type T] [--sort relevance|cited|newest] [--limit N]
   cited-by DOI [--limit N]    newer works that cite this one (most cited first)
   references DOI [--limit N]  the works this one cites
+  gaps --collection C | ITEMKEY [...] [--min 2] [--limit N]
+                              works cited by several of these papers that are not in your library
   fetch-oa ITEMKEY-or-DOI [...]
                               save legal open-access PDFs into pdfs/
 Changing your library (preview first; writes only with --yes):
@@ -1307,5 +1543,8 @@ switch ($Command) {
     'search'         { Cmd-Search }
     'cited-by'       { Cmd-CitedBy }
     'references'     { Cmd-References }
+    'gaps'           { Cmd-Gaps }
+    'highlights'     { Cmd-Highlights }
+    'fulltext'       { Cmd-Fulltext }
     default          { Cmd-Help }
 }

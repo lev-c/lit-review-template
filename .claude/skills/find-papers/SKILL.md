@@ -18,6 +18,12 @@ description: Search for papers with OpenAlex, follow citations from key papers, 
 - `zotero references DOI`: what a paper cites (older work it builds on), most cited first.
 - `zotero cited-by DOI`: newer work citing it, most cited first. Good for "what happened since".
 
+## Gaps: what the user's reading points to
+`zotero gaps --collection "NAME"` (or `zotero gaps KEY KEY ...`) looks up what those papers cite (OpenAlex) and lists the works cited by at least 2 of them (`--min N` to change) that are **not** in the library, most cited by these papers first. Each line ends with `[cited by N: KEYS]`, the user's papers that cite it.
+- Best on a collection of papers already judged relevant: what several of them cite is likely to matter. Say which papers cite each one.
+- It costs about one OpenAlex search per 50 papers looked up, plus up to 4 to check the works found. Items without a DOI, or not in OpenAlex, are listed and left out: say so.
+- The results are candidates like any search result: record them, check them with `has`, and add them only when the user asks (paywalled ones as below).
+
 ## Record candidates
 Write `notes/02_candidates.md` (or the next number): one line per paper with author, year, title, DOI or OpenAlex ID, and one line on why it might matter for the question. Group by theme. Mark the ones already in the library.
 

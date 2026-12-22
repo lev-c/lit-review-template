@@ -14,3 +14,6 @@ openalex.dat
 .zotero-claude/
 .env
 .claude/settings.local.json
+
+# The developer tests build the downloads here
+dev/dist/

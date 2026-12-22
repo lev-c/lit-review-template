@@ -1,0 +1,51 @@
+# Runs the helper tests on GitHub's own machines after every push (see dev/README.md).
+#   Mac:     the real Mac helper (zotero.sh, osascript, curl, the Keychain) against the simulated services, and the
+#            macOS stand-in used on Windows; both must give identical output and requests.
+#   Windows: the Windows helper (Windows PowerShell 5.1) against the same stand-in.
+# Nothing here uses a real Zotero or OpenAlex key, and nothing is sent to Zotero, OpenAlex or Crossref.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: A temporary keychain for the test keys
+        run: |
+          security create-keychain -p ci zotero-test.keychain
+          security set-keychain-settings zotero-test.keychain
+          security unlock-keychain -p ci zotero-test.keychain
+          security list-keychains -d user -s zotero-test.keychain $(security list-keychains -d user | tr -d '"')
+      - name: The helper on a real Mac, compared with the stand-in
+        env:
+          REAL_MAC: "1"
+          REAL_MAC_KEYCHAIN: zotero-test.keychain
+        run: node dev/test-commands.js
+      - name: The Mac layer (setup steps, Keychain use, downloads)
+        run: node dev/test-mac-layer.js
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Use Git's bash (the stand-in runs the Mac helper's shell commands with it)
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\Git\bin"
+      - name: The Windows helper, compared with the stand-in
+        run: node dev/test-commands.js

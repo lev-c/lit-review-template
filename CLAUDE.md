@@ -9,9 +9,9 @@ If the brief is still the blank template, use the **start-review** skill before 
 | Skill | When |
 |---|---|
 | start-review | New project: connection check, interview, type of review, brief, search plan. |
-| find-papers | Searching (OpenAlex), following citations, checking the library, adding papers. |
+| find-papers | Searching (OpenAlex), following citations, gaps in the library, checking the library, adding papers. |
 | screen | Applying inclusion criteria with recorded reasons; PRISMA counts (scoping and systematic reviews). |
-| read-paper | Finding PDFs, reading in full, the per-paper note, the reading status. |
+| read-paper | Finding PDFs (or Zotero's text), reading in full, the user's highlights, the per-paper note, the reading status. |
 | synthesize | Writing the synthesis with `[@ITEMKEY]` citations, and checking them. |
 | organize-library | Sorting the library into collections: a proposed plan first, then filing, moving, renaming. |
 | cite-and-export | Reference lists in a style, BibTeX/RIS, a Word version. |
@@ -32,6 +32,9 @@ In the skills, `zotero <command>` means whichever of these exists. `zotero help`
 | `details KEY ... \| --collection C`: abstract, collections, tags | `unfile KEY ... --collection C`: out of that collection only (stays in the library) |
 | `search WORDS ...`, `cited-by DOI`, `references DOI` (OpenAlex) | `move KEY ... --from A --to B`: from one collection to another |
 | `pdf KEY ...`: where the PDF is; `missing-pdfs [--collection C]`: items without one, with reference and link | |
+| `highlights KEY ... \| --collection C`: the user's highlights, comments and notes from Zotero | |
+| `fulltext KEY ...`: Zotero's text of a PDF that is not on this computer, into `pdfs/` | |
+| `gaps --collection C \| KEY ... [--min 2]`: works cited by several of these papers, not in the library (OpenAlex) | |
 | `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `tag KEY tag ...`: add tags (never removes) |
 | `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
 | `check FILE`: the `[@ITEMKEY]` citations in a note | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |
@@ -65,6 +68,7 @@ The helper keeps a local index of the library in `.zotero-cache.json` (updated o
 - **Cite as `[@ITEMKEY]`** in every note and draft, and run `check FILE` before calling a draft done.
 - **Source rules** and inclusion criteria come from the brief. Follow them exactly; propose changes instead of bending them.
 - Give each claim with its evidence and what it means for the question.
+- The user's highlights and comments (`highlights`) are theirs: keep them apart from what the paper says.
 
 ## 4. Working rules
 

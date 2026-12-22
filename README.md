@@ -8,11 +8,11 @@ Works on **Windows** and **Mac**, with nothing else to install.
 
 | Claude can | Claude cannot |
 |---|---|
-| Search for papers (OpenAlex) and follow their citations | Open paywalled papers or use your university login |
+| Search for papers (OpenAlex) and follow their citations; find works that several of your papers cite but you don't have | Open paywalled papers or use your university login |
 | Check what is already in your library, by DOI or title | Delete papers or collections, or edit a paper's details |
 | Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
 | Sort your library: put papers into collections, move them between collections, create, rename and rearrange collections, set reading status | Search Web of Science, Scopus or other subscription databases |
-| Find your PDFs, download legal open-access copies, read them | See your Zotero key |
+| Find your PDFs, download legal open-access copies, read them, and read your own highlights and notes from Zotero | See your Zotero key |
 | Write notes and a synthesis, check every citation, make reference lists in any style | Guarantee a complete systematic search on its own |
 
 ## Set up
@@ -62,6 +62,8 @@ An example session:
 Other things to try:
 - *"Which of these papers are already in my library? [paste DOIs or titles]"*
 - *"What does Lindroth (2019) cite, and who cites it?"*
+- *"What do the papers in my Hope collection cite that I don't have yet?"*
+- *"Summarise my highlights on these three papers."* (Highlights and comments you made in Zotero's PDF reader.)
 - *"Which papers in my Hope collection have no PDF yet? Give me the links."*
 - *"Sort my Hope collection into themes."* (Claude reads the abstracts, writes a plan with a reason for each paper, and changes nothing until you approve it. Empty collections are left for you to delete.)
 - *"Make a BibTeX file of my Hope collection."*
