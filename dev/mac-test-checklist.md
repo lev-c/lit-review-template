@@ -46,7 +46,9 @@ You need: a Mac, VS Code with Claude Code, a Zotero account, and a **test** Zote
 | B11g | `./zotero.sh highlights <KEY OF A PAPER YOU HIGHLIGHTED IN ZOTERO>` | Your highlights with page numbers and colours, your comments, your notes | |
 | B11h | `./zotero.sh fulltext <KEY OF AN ITEM WITH A PDF IN ZOTERO>` | "SAVED pdfs/..._zotero-text.txt (... all N pages)"; the text file opens and reads correctly (accents too) | |
 | B11i | `./zotero.sh gaps --collection <A COLLECTION WITH SEVERAL PAPERS>` | A count line, then works cited by 2 or more of them that are not in your library, each with `[cited by N: KEYS]` | |
+| B11j | `./zotero.sh retractions --collection <TEST COLLECTION>` | A count line, then "None of the N checked is marked retracted." (or RETRACTED lines with links) | |
 | B12 | `./zotero.sh search "politics of hope" --limit 5` | 5 results, the first line ends "(OpenAlex searches left today: about N)" | |
+| B12b | Open `notes/searches.md` | A table with a row for the search in B12 (date, query, numbers) | |
 | B13 | `./zotero.sh cited-by 10.1037/0033-295X.84.2.191 --limit 3` and `./zotero.sh references 10.1037/0033-295X.84.2.191 --limit 3` | 3 works each, most cited first | |
 | B14 | `./zotero.sh fetch-oa 10.1371/journal.pone.0000001` | "SAVED pdfs/...pdf"; the file opens in Preview | |
 | B15 | `./zotero.sh pdf <KEY OF AN ITEM WITH A PDF IN ZOTERO>` | "IN ZOTERO ... /Users/<you>/Zotero/storage/..." (or NOT SYNCED if Zotero has not downloaded it) | |

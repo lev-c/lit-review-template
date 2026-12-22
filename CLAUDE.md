@@ -35,11 +35,14 @@ In the skills, `zotero <command>` means whichever of these exists. `zotero help`
 | `highlights KEY ... \| --collection C`: the user's highlights, comments and notes from Zotero | |
 | `fulltext KEY ...`: Zotero's text of a PDF that is not on this computer, into `pdfs/` | |
 | `gaps --collection C \| KEY ... [--min 2]`: works cited by several of these papers, not in the library (OpenAlex) | |
+| `retractions --collection C \| KEY ...`: papers marked retracted (OpenAlex) | |
 | `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `tag KEY tag ...`: add tags (never removes) |
 | `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
-| `check FILE`: the `[@ITEMKEY]` citations in a note | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |
+| `check FILE`: the `[@ITEMKEY]` citations in a note (library, reading status, retractions) | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |
 
 Item changes go to Zotero 50 at a time. A line `FAILED KEY : ... changed in the meantime` means the item was edited elsewhere (often by syncing): run the same command again for it.
+
+Every OpenAlex search (`search`, `cited-by`, `references`, `gaps`) is recorded in `notes/searches.md` by the helper. Never edit that file.
 
 The helper keeps a local index of the library in `.zotero-cache.json` (updated on every use; safe to delete).
 
@@ -66,6 +69,7 @@ The helper keeps a local index of the library in `.zotero-cache.json` (updated o
   - Papers you **find** that are paywalled: list them (full reference and DOI link) and **do not add them to Zotero unless the user asks**.
   - Papers **in the library** without a PDF: `missing-pdfs` gives each one's full reference and a link to open in the browser. The user downloads the PDF with their institution's access and attaches it in Zotero (or saves it in `pdfs/`); then you read it.
 - **Cite as `[@ITEMKEY]`** in every note and draft, and run `check FILE` before calling a draft done.
+- **Retracted papers** (`check` or `retractions` says RETRACTED): tell the user at once. Never use a retracted paper as evidence; cite it only when discussing the retraction.
 - **Source rules** and inclusion criteria come from the brief. Follow them exactly; propose changes instead of bending them.
 - Give each claim with its evidence and what it means for the question.
 - The user's highlights and comments (`highlights`) are theirs: keep them apart from what the paper says.

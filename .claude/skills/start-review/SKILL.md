@@ -26,6 +26,6 @@ Run `zotero test` (Windows `.\zotero.cmd test`, Mac `./zotero.sh test`).
 - `notes/00_project_brief.md`: fill in every field from the answers; read it back to the user and correct it until they agree.
 - `notes/STATUS.md`: stage "brief", the collection, the next steps.
 - `notes/01_search_plan.md`: themes, search terms (synonyms, related concepts, key authors), year limits, where to search (OpenAlex through Claude; anything the user searches themselves), and how to snowball from key papers (`cited-by`, `references`).
-- Scoping or systematic: also start `notes/search_log.md` (see the find-papers skill).
+- Scoping or systematic: also start `notes/search_log.md` (see the find-papers skill; OpenAlex searches are recorded automatically in `notes/searches.md`).
 
 Then suggest the next step: finding papers (the find-papers skill).

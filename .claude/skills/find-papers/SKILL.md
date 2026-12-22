@@ -27,12 +27,12 @@ description: Search for papers with OpenAlex, follow citations from key papers, 
 ## Record candidates
 Write `notes/02_candidates.md` (or the next number): one line per paper with author, year, title, DOI or OpenAlex ID, and one line on why it might matter for the question. Group by theme. Mark the ones already in the library.
 
-Scoping and systematic reviews: also record every search in `notes/search_log.md`:
+**The search record is kept for you.** Every `search`, `cited-by`, `references` and `gaps` run adds a row to `notes/searches.md` (date, query exactly as sent, filters, results found and shown). Only the helper writes that file: never edit it.
+
+Scoping and systematic reviews: `notes/search_log.md` holds the rest of the record: why each search was run and what was taken from it (refer to the row in `searches.md` by date), and searches the user runs in other databases (they export the results as RIS or CSV into this folder; read the file from there):
 
 | Date | Source | Query (exactly as run) | Filters | Results | Notes |
 |---|---|---|---|---|---|
-
-Searches the user runs in other databases go in the same table (they export the results as RIS or CSV into this folder; read the file from there).
 
 ## Check before adding
 - `zotero has DOI-or-title ...`: "IN LIBRARY", "SIMILAR" (probably the same paper with a slightly different title: ask), or "MISSING".

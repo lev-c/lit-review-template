@@ -1,5 +1,18 @@
 # Changelog: literature-review template
 
+## 2026-12-22 (retractions, search record, automatic releases)
+- New command `retractions --collection C | KEY ...` in both helpers: OpenAlex's `is_retracted` for each item with a DOI (shared lookup
+  `worksForDois` / `Works-ForDois`: 50 DOIs per request, a DOI with `,` or `|` on its own; also used by `gaps`). `check FILE` now ends
+  with "Retractions (OpenAlex): ..." and a RETRACTED line per retracted source; if OpenAlex fails it says "Retractions not checked: ..." and
+  the rest of the check still stands (soft OpenAlex calls).
+- Search record: `search`, `cited-by`, `references` and `gaps` add a row to `notes/searches.md` (date and time, source, query as sent,
+  filters, results, shown), creating it with a header; errors add nothing. Only the helper writes it; `search_log.md` keeps notes and other
+  databases. Skills (find-papers, screen, start-review, synthesize), CLAUDE.md, README, settings updated.
+- `.github/workflows/release.yml` (Actions -> release -> Run workflow): runs the tests workflow (now also `workflow_call`), checks
+  `VERSION` (a date, optionally with a letter; not yet released), builds the zips and publishes release `v<VERSION>` with both attached.
+- Tests: the test runner also requires identical `notes/searches.md` from both helpers (times masked); mock: `is_retracted` (W3) and
+  `/__oa429`; 2 new scenarios (38 in all).
+
 ## 2026-12-22 (gaps, highlights, tests on a real Mac)
 - New command `gaps --collection C | KEY ... [--min 2] [--limit 20]` in both helpers: looks up the papers in OpenAlex (filter `doi:`, 50
   per request; a DOI with `,` or `|` on its own), counts the works they cite, and lists those cited by at least N of them that are not in

@@ -290,14 +290,85 @@ var ZoteroCore = (function () {
   // ---------------------------------------------------------------- OpenAlex (search, citations, open-access copies)
   var OA_BUDGET = "OpenAlex's free daily allowance is used up (without a key it is shared by everyone on this network). " +
     "Get a free OpenAlex key at https://openalex.org/settings/api and add it by running setup again, or try again tomorrow.";
-  function openalex(io, path, allow404) {
+  // soft: a failure is returned as { error } instead of stopping the command.
+  function openalex(io, path, allow404, soft) {
     var r = io.http("GET", (io.openalexBase || "https://api.openalex.org") + path,
       { auth: io.hasKey("openalex") ? "openalex" : null, headers: {}, body: null });
-    if (r.status === 0) die("Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).");
-    if (r.status === 429) die(OA_BUDGET);
-    if (r.status === 404 && allow404) return null;
-    if (r.status >= 400) die("OpenAlex error " + r.status + ".");
-    return { data: JSON.parse(r.text), headers: r.headers || {} };
+    var msg = "";
+    if (r.status === 0) msg = "Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).";
+    else if (r.status === 429) msg = OA_BUDGET;
+    else if (r.status === 404 && allow404) return null;
+    else if (r.status >= 400) msg = "OpenAlex error " + r.status + ".";
+    if (msg) { if (soft) return { error: msg, data: null, headers: {} }; die(msg); }
+    return { error: "", data: JSON.parse(r.text), headers: r.headers || {} };
+  }
+  // Looks works up by DOI (normalised): 50 per request; a DOI with , or | (which cannot go in a filter) on its own.
+  function worksForDois(io, dois, fields, soft) {
+    var want = {}, found = {}, last = null, i;
+    dois.forEach(function (d) { want[d] = true; });
+    var batchable = dois.filter(function (d) { return !/[,|]/.test(d); });
+    for (i = 0; i < batchable.length; i += 50) {
+      last = openalex(io, "/works?filter=doi:" + batchable.slice(i, i + 50).map(enc).join("%7C") + "&per_page=100&select=" + fields, false, soft);
+      if (last.error) return { found: found, last: null, error: last.error };
+      (last.data.results || []).forEach(function (w) { var d = workDoi(w); if (d && own(want, d) && !own(found, d)) found[d] = w; });
+    }
+    var singles = dois.filter(function (d) { return /[,|]/.test(d); });
+    for (i = 0; i < singles.length; i++) {
+      var r = openalex(io, "/works/doi:" + enc(singles[i]) + "?select=" + fields, true, soft);
+      if (r && r.error) return { found: found, last: null, error: r.error };
+      if (r) found[singles[i]] = r.data;
+    }
+    return { found: found, last: last, error: "" };
+  }
+  // The items to work on: those in --collection (in list order), then the keys given (unknown keys reported).
+  function itemKeysFor(io, lib, c, a) {
+    var keys = [];
+    if (a.opts["--collection"]) {
+      var coll = resolveCollection(getCollections(io, lib), a.opts["--collection"]);
+      a.collectionName = str(coll.data.name);
+      cachedItems(c).forEach(function (it) {
+        if (it.itemType !== "note" && it.itemType !== "attachment" && it.collections.indexOf(coll.key) >= 0) keys.push(it.key);
+      });
+    }
+    a.unique.forEach(function (k) {
+      if (keys.indexOf(k) >= 0) return;
+      if (own(c.items, k)) keys.push(k); else io.out("NOT FOUND " + k + " : no item with this key in the library");
+    });
+    return keys;
+  }
+  // Which of these items OpenAlex marks as retracted.
+  function retractionCheck(io, c, keys, soft) {
+    var byDoi = {}, dois = [], noDoi = [];
+    keys.forEach(function (k) {
+      var d = normDoi(c.items[k].DOI);
+      if (!d) noDoi.push(k);
+      else if (!own(byDoi, d)) { byDoi[d] = k; dois.push(d); }
+    });
+    var lk = worksForDois(io, dois, "id,doi,is_retracted", soft);
+    if (lk.error) return { error: lk.error };
+    var checked = [], notFound = [], retracted = [];
+    dois.forEach(function (d) {
+      if (!own(lk.found, d)) { notFound.push(byDoi[d]); return; }
+      checked.push(byDoi[d]);
+      if (lk.found[d].is_retracted === true) retracted.push(byDoi[d]);
+    });
+    return { error: "", checked: checked, noDoi: noDoi, notFound: notFound, retracted: retracted, last: lk.last };
+  }
+  function retractedLine(c, k) { return "RETRACTED          " + k + "  " + itemLabel(c.items[k]) + "  " + doiLink(normDoi(c.items[k].DOI)); }
+
+  // Every OpenAlex search is added to notes/searches.md (a file only the helper writes), for the review's search record.
+  var SEARCH_LOG = "notes/searches.md";
+  var SEARCH_LOG_HEAD = ["# Searches", "",
+    "Every OpenAlex search run through the Zotero helper, added automatically (newest last). Do not edit the rows; record notes, and searches in other databases, in search_log.md.",
+    "", "| Date | Source | Query (as sent) | Filters | Results | Shown |", "|---|---|---|---|---|---|", ""].join("\n");
+  function logSearch(io, cells) {
+    var now = new Date(), p = function (x) { return (x < 10 ? "0" : "") + x; };
+    var when = now.getFullYear() + "-" + p(now.getMonth() + 1) + "-" + p(now.getDate()) + " " + p(now.getHours()) + ":" + p(now.getMinutes());
+    var row = "| " + [when].concat(cells).map(function (x) { return str(x).replace(/\|/g, "\\|").replace(/\s+/g, " ").trim(); }).join(" | ") + " |";
+    var text = io.readFile(SEARCH_LOG);
+    if (text === null || !text.trim()) text = SEARCH_LOG_HEAD;
+    else if (!/\n$/.test(text)) text += "\n";
+    try { io.writeFile(SEARCH_LOG, text + row + "\n"); } catch (e) { /* no notes folder: not recorded */ }
   }
   function shortId(id) { return str(id).replace(/^https:\/\/openalex\.org\//, ""); }
   function workDoi(w) { return w.doi ? normDoi(w.doi) : ""; }
@@ -752,6 +823,11 @@ var ZoteroCore = (function () {
     io.out("");
     io.out(keys.length + " sources cited: " + n.read + " read in full, " + n.abstract + " abstract only, " + n.pull + " not read yet, " +
       n.none + " without a status, " + n.missing + " not in the library.");
+    var rc = retractionCheck(io, c, keys.filter(function (k) { return own(c.items, k); }), true);
+    if (rc.error) { io.out("Retractions not checked: " + rc.error); return; }
+    io.out("Retractions (OpenAlex): " + rc.checked.length + " checked, " + (rc.noDoi.length + rc.notFound.length) + " not checked (no DOI, or not in OpenAlex), " +
+      rc.retracted.length + " retracted.");
+    rc.retracted.forEach(function (k) { io.out(retractedLine(c, k)); });
   }
 
   // Where to find each item's PDF: in pdfs/ or in the local Zotero storage.
@@ -908,13 +984,14 @@ var ZoteroCore = (function () {
     // An argument with spaces is an exact phrase ("politics of hope"): the quotes are added here, because some shells drop them.
     var a = parseArgs(rest), q = a.words.map(function (w) { w = w.trim(); return /\s/.test(w) && !/^".*"$/.test(w) ? "\"" + w + "\"" : w; }).join(" ").trim();
     if (!q) die("Usage: search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]");
-    var limit = getLimit(a, 20, 100), filters = [];
+    var limit = getLimit(a, 20, 100), filters = [], shown = [];
     ["--from", "--to"].forEach(function (o) {
       if (a.opts[o] === undefined) return;
       if (!/^\d{4}$/.test(a.opts[o])) die(o + " must be a year, like 2015.");
       filters.push(o === "--from" ? "from_publication_date:" + a.opts[o] + "-01-01" : "to_publication_date:" + a.opts[o] + "-12-31");
+      shown.push(o.slice(2) + " " + a.opts[o]);
     });
-    if (a.opts["--type"]) filters.push("type:" + enc(a.opts["--type"]));
+    if (a.opts["--type"]) { filters.push("type:" + enc(a.opts["--type"])); shown.push("type " + a.opts["--type"]); }
     var sortName = a.opts["--sort"] || "relevance";
     if (["relevance", "cited", "newest"].indexOf(sortName) < 0) die("--sort must be relevance, cited or newest.");
     var sort = { relevance: "", cited: "cited_by_count:desc", newest: "publication_date:desc" }[sortName];
@@ -923,6 +1000,8 @@ var ZoteroCore = (function () {
     var dois = libraryDoisIfAvailable(io), r = openalex(io, path, false), results = r.data.results || [];
     io.out(str(r.data.meta && r.data.meta.count) + " works found for \"" + q + "\"; showing " + results.length + "." + searchesLeft(r.headers));
     results.forEach(function (w, i) { io.out(formatWork(w, i + 1, dois)); });
+    if (sort) shown.push("sort " + sortName);
+    logSearch(io, ["OpenAlex search", q, shown.join("; "), str(r.data.meta && r.data.meta.count), results.length]);
   }
 
   function cmdCitedBy(io, rest) {
@@ -934,14 +1013,15 @@ var ZoteroCore = (function () {
     var results = r.data.results || [];
     io.out("\"" + clean(w.display_name) + "\" is cited by " + str(r.data.meta && r.data.meta.count) + " works in OpenAlex; showing the " + results.length + " most cited.");
     results.forEach(function (x, i) { io.out(formatWork(x, i + 1, dois)); });
+    logSearch(io, ["OpenAlex cited-by", "doi:" + normDoi(a.words[0]) + " \"" + clean(w.display_name) + "\"", "most cited first", str(r.data.meta && r.data.meta.count), results.length]);
   }
 
   function cmdReferences(io, rest) {
     var a = parseArgs(rest);
     if (a.words.length !== 1) die("Usage: references DOI [--limit N]");
     var limit = getLimit(a, 100, 500), w = workByDoi(io, a.words[0], "id,display_name,referenced_works");
-    var ids = (w.referenced_works || []).map(shortId);
-    if (!ids.length) { io.out("OpenAlex lists no references for \"" + clean(w.display_name) + "\"."); return; }
+    var ids = (w.referenced_works || []).map(shortId), what = "doi:" + normDoi(a.words[0]) + " \"" + clean(w.display_name) + "\"";
+    if (!ids.length) { io.out("OpenAlex lists no references for \"" + clean(w.display_name) + "\"."); logSearch(io, ["OpenAlex references", what, "", 0, 0]); return; }
     var dois = libraryDoisIfAvailable(io), works = [];
     for (var i = 0; i < ids.length; i += 50) {
       works = works.concat(openalex(io, "/works?filter=openalex_id:" + ids.slice(i, i + 50).join("%7C") + "&per_page=50&select=" + WORK_FIELDS, false).data.results || []);
@@ -950,6 +1030,7 @@ var ZoteroCore = (function () {
     works = works.slice(0, limit);
     io.out("\"" + clean(w.display_name) + "\" has " + ids.length + " references in OpenAlex; showing " + works.length + ", most cited first.");
     works.forEach(function (x, j) { io.out(formatWork(x, j + 1, dois)); });
+    logSearch(io, ["OpenAlex references", what, "most cited first", ids.length, works.length]);
   }
 
   // Works cited by several of the given papers that are not in the library: what the user's reading points to but
@@ -962,40 +1043,23 @@ var ZoteroCore = (function () {
       min = /^\d+$/.test(a.opts["--min"]) ? parseInt(a.opts["--min"], 10) : 0;
       if (min < 1 || min > 1000) die("--min must be a number from 1 to 1000.");
     }
-    var lib = getLibrary(io), c = syncCache(io, lib), keys = [];
-    if (a.opts["--collection"]) {
-      var coll = resolveCollection(getCollections(io, lib), a.opts["--collection"]).key;
-      cachedItems(c).forEach(function (it) {
-        if (it.itemType !== "note" && it.itemType !== "attachment" && it.collections.indexOf(coll) >= 0) keys.push(it.key);
-      });
-    }
-    a.unique.forEach(function (k) {
-      if (keys.indexOf(k) >= 0) return;
-      if (own(c.items, k)) keys.push(k); else io.out("NOT FOUND " + k + " : no item with this key in the library");
-    });
+    var lib = getLibrary(io), c = syncCache(io, lib), keys = itemKeysFor(io, lib, c, a);
+    var what = (a.collectionName ? "collection \"" + a.collectionName + "\", " : "") + keys.length + " items";
     var byDoi = {}, dois = [], noDoi = [];
     keys.forEach(function (k) {
       var d = normDoi(c.items[k].DOI);
       if (!d) noDoi.push(k);
       else if (!own(byDoi, d)) { byDoi[d] = k; dois.push(d); }
     });
-    var seeds = {}, last = null, SEED_FIELDS = "id,doi,referenced_works";
-    var batchable = dois.filter(function (d) { return !/[,|]/.test(d); });
-    for (var i = 0; i < batchable.length; i += 50) {
-      last = openalex(io, "/works?filter=doi:" + batchable.slice(i, i + 50).map(enc).join("%7C") + "&per_page=100&select=" + SEED_FIELDS, false);
-      (last.data.results || []).forEach(function (w) { var d = workDoi(w); if (own(byDoi, d) && !own(seeds, d)) seeds[d] = w; });
-    }
-    dois.filter(function (d) { return /[,|]/.test(d); }).forEach(function (d) {   // a DOI with , or | cannot go in a filter
-      var r = openalex(io, "/works/doi:" + enc(d) + "?select=" + SEED_FIELDS, true);
-      if (r) seeds[d] = r.data;
-    });
+    var lk = worksForDois(io, dois, "id,doi,referenced_works", false), seeds = lk.found, last = lk.last, i;
     var found = dois.filter(function (d) { return own(seeds, d); });
     var notFound = dois.filter(function (d) { return !own(seeds, d); }).map(function (d) { return byDoi[d]; });
     io.out(keys.length + (keys.length === 1 ? " item: " : " items: ") + found.length + " found in OpenAlex, " + noDoi.length + " without a DOI, " + notFound.length + " not in OpenAlex." +
       (last ? searchesLeft(last.headers) : ""));
     if (noDoi.length) io.out("Without a DOI (add one in Zotero to include them): " + noDoi.join(", "));
     if (notFound.length) io.out("Not in OpenAlex: " + notFound.join(", "));
-    if (!found.length) return;
+    var filterText = "cited by at least " + min + "; not in the library";
+    if (!found.length) { logSearch(io, ["OpenAlex gaps", what, filterText, 0, 0]); return; }
     var seedIds = {}, counts = {}, citers = {}, ids = [];
     found.forEach(function (d) { seedIds[shortId(seeds[d].id)] = true; });
     found.forEach(function (d) {
@@ -1027,6 +1091,7 @@ var ZoteroCore = (function () {
     });
     io.out("Together they cite " + ids.length + " other works. Cited by at least " + min + " of them: " + cand.length + (capped ? "+" : "") +
       ", of which " + inLib + " are already in your library." + (capped ? " (Only the 200 cited most often were checked; raise --min to narrow.)" : ""));
+    logSearch(io, ["OpenAlex gaps", what, filterText, works.length, Math.min(limit, works.length)]);
     if (!works.length) { io.out("Nothing cited by at least " + min + " of these papers is missing from your library."); return; }
     var shown = works.slice(0, limit);
     io.out("Not in your library (showing " + shown.length + " of " + works.length + ", most cited by these papers first):");
@@ -1034,6 +1099,23 @@ var ZoteroCore = (function () {
       var by = citers[shortId(w.id)];
       io.out(formatWork(w, j + 1, {}) + "  [cited by " + by.length + ": " + by.slice(0, 5).join(", ") + (by.length > 5 ? " +" + (by.length - 5) + " more" : "") + "]");
     });
+  }
+
+  // Which of these papers OpenAlex marks as retracted (its data comes from Retraction Watch and the publishers).
+  function cmdRetractions(io, rest) {
+    var a = parseArgs(rest);
+    if (!a.words.length && !a.opts["--collection"]) die("Usage: retractions --collection KEY-or-name | ITEMKEY [ITEMKEY ...]");
+    var lib = getLibrary(io), c = syncCache(io, lib), keys = itemKeysFor(io, lib, c, a);
+    var rc = retractionCheck(io, c, keys, false);
+    io.out(keys.length + (keys.length === 1 ? " item: " : " items: ") + rc.checked.length + " checked in OpenAlex, " + rc.noDoi.length + " without a DOI, " +
+      rc.notFound.length + " not in OpenAlex." + (rc.last ? searchesLeft(rc.last.headers) : ""));
+    if (rc.noDoi.length) io.out("Without a DOI (not checked): " + rc.noDoi.join(", "));
+    if (rc.notFound.length) io.out("Not in OpenAlex (not checked): " + rc.notFound.join(", "));
+    rc.retracted.forEach(function (k) { io.out(retractedLine(c, k)); });
+    if (!rc.checked.length) return;
+    io.out(rc.retracted.length ? rc.retracted.length + " of the " + rc.checked.length + " checked " + (rc.retracted.length === 1 ? "is" : "are") +
+      " marked retracted. Open the link to read the retraction notice before relying on " + (rc.retracted.length === 1 ? "it." : "them.")
+      : "None of the " + rc.checked.length + " checked is marked retracted.");
   }
 
   function help(io) {
@@ -1058,7 +1140,10 @@ var ZoteroCore = (function () {
       "  cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]",
       "                              formatted references, made by Zotero",
       "  check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?",
-      "Finding papers (OpenAlex; read only):",
+      "                              retracted? (OpenAlex)",
+      "  retractions --collection C | ITEMKEY [...]",
+      "                              which of these papers are marked retracted (OpenAlex)",
+      "Finding papers (OpenAlex; read only; each search is added to notes/searches.md):",
       "  search WORDS [--from YEAR] [--to YEAR] [--type T] [--sort relevance|cited|newest] [--limit N]",
       "  cited-by DOI [--limit N]    newer works that cite this one (most cited first)",
       "  references DOI [--limit N]  the works this one cites",
@@ -1166,6 +1251,7 @@ var ZoteroCore = (function () {
       case "cited-by": return cmdCitedBy(io, rest);
       case "references": return cmdReferences(io, rest);
       case "gaps": return cmdGaps(io, rest);
+      case "retractions": return cmdRetractions(io, rest);
       case "highlights": return cmdHighlights(io, rest);
       case "fulltext": return cmdFulltext(io, rest);
       case "setup-libraries": return setupLibraries(io);

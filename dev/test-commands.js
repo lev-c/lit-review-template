@@ -121,6 +121,7 @@ function runMacSide(root, args, sc) {
 // What differs on purpose between the two helpers, and the mock's port.
 const normPs = (s) => s.split(".\\zotero.cmd").join("./zotero.sh").split("setup-windows.bat").join("setup-mac.command");
 const normPort = (s) => s.replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:PORT");
+const normLog = (s) => s.replace(/^\| \d{4}-\d\d-\d\d \d\d:\d\d \|/gm, "| DATE |");
 const normReq = (q) => ({ ...q, writeToken: q.writeToken ? /^[0-9a-f]{32}$/.test(q.writeToken) : null });
 
 const scenarios = [];
@@ -359,10 +360,26 @@ scenario("check citations in a note", { files: { "notes/03_synthesis.md": NOTE, 
   [["check", "notes/03_synthesis.md"], ["check", "notes/empty.md"], ["check", "notes/nope.md"], ["check"]], ([c, e, m, u]) => {
   assert.strictEqual(c.out, [`OK (read in full)  ${K(1)}  Pérez (2019)  Esperanza y política: un análisis`, `ABSTRACT ONLY      ${K(2)}  Author2 (2002)  Paper 2 on democratic hope`,
     `NOT READ (to-pull) ${K(3)}  Author3 (2003)  Paper 3 on democratic hope`, `NO READ STATUS     ${K(6)}  Author6 (2006)  Paper 6 on democratic hope`,
-    "NOT IN LIBRARY     ZZZZZZZZ", "", "5 sources cited: 1 read in full, 1 abstract only, 1 not read yet, 1 without a status, 1 not in the library.", ""].join("\n"));
+    "NOT IN LIBRARY     ZZZZZZZZ", "", "5 sources cited: 1 read in full, 1 abstract only, 1 not read yet, 1 without a status, 1 not in the library.",
+    "Retractions (OpenAlex): 4 checked, 0 not checked (no DOI, or not in OpenAlex), 1 retracted.",
+    `RETRACTED          ${K(3)}  Author3 (2003)  Paper 3 on democratic hope  https://doi.org/10.5555/p.3`, ""].join("\n"));
   assert.strictEqual(e.out, "No citations like [@ABCD2345] found in notes/empty.md.\n");
   assert.strictEqual(m.err, "No file notes/nope.md in this project.\n");
   assert.match(u.err, /^Usage: check FILE/);
+});
+scenario("check when OpenAlex refuses", { oa429: true, files: { "notes/03_synthesis.md": NOTE } }, [["check", "notes/03_synthesis.md"]], ([c]) => {
+  assert.strictEqual(c.code, 0, "the rest of the check still counts");
+  assert.ok(c.out.includes("5 sources cited:") && /\nRetractions not checked: OpenAlex's free daily allowance is used up/.test(c.out), c.out);
+});
+scenario("retractions", {}, [["retractions", "--collection", "Skepticism"], ["retractions", K(3), K(1), K(18), "NOPE2222"], ["retractions"]], (r, reqs) => {
+  assert.strictEqual(r[0].out, ["3 items: 1 checked in OpenAlex, 1 without a DOI, 1 not in OpenAlex. (OpenAlex searches left today: about 95)",
+    `Without a DOI (not checked): ${K(17)}`, `Not in OpenAlex (not checked): ${K(16)}`, "None of the 1 checked is marked retracted.", ""].join("\n"));
+  assert.strictEqual(r[1].out, ["NOT FOUND NOPE2222 : no item with this key in the library",
+    "3 items: 3 checked in OpenAlex, 0 without a DOI, 0 not in OpenAlex. (OpenAlex searches left today: about 95)",
+    `RETRACTED          ${K(3)}  Author3 (2003)  Paper 3 on democratic hope  https://doi.org/10.5555/p.3`,
+    "1 of the 3 checked is marked retracted. Open the link to read the retraction notice before relying on it.", ""].join("\n"));
+  assert.ok(reqs.some((q) => q.path === "/openalex/works/doi:10.5555%2Fa%2Cb18?select=id,doi,is_retracted"), "the DOI with a comma on its own");
+  assert.strictEqual(r[2].err, "Usage: retractions --collection KEY-or-name | ITEMKEY [ITEMKEY ...]\n");
 });
 scenario("pdf: where each PDF is", { files: { [`pdfs/${K(8)}_Author8 2008.pdf`]: "%PDF", "pdfs/.gitkeep": "", [`pdfs/${K(9)}_zotero-text.txt`]: "text" } }, [["pdf", K(5), K(6), K(7), K(8), K(9), "NOPE2222"]], ([r]) => {
   const d = fwd(dataDir);
@@ -427,9 +444,9 @@ scenario("fulltext", {}, [["fulltext", K(5), K(7), K(6), K(9), "NOPE2222"], ["pd
   assert.ok(r[1].out.startsWith("IN ZOTERO") && !r[1].out.includes("IN PROJECT"), "the saved text does not count as a PDF");
   assert.strictEqual(r[2].err, "Usage: fulltext ITEMKEY [ITEMKEY ...]\n");
 });
-scenario("search", {}, [["search", "hope"], ["search", "despair", "--from", "2000", "--to", "2010", "--type", "article", "--sort", "cited", "--limit", "5"],
+scenario("search", { files: { "notes/searches.md": "" } }, [["search", "hope"], ["search", "despair", "--from", "2000", "--to", "2010", "--type", "article", "--sort", "cited", "--limit", "5"],
   ["search", "hope's", "política (new)*!", "--limit", "2"], ["search", "politics of hope", "democracy", "\"public hope\"", "--limit", "1"], ["search", "hope", "--limit", "0"], ["search", "hope", "--from", "abc"], ["search", "hope", "--sort", "best"],
-  ["search", "budget"], ["search"]], (r, reqs) => {
+  ["search", "budget"], ["search"]], (r, reqs, roots) => {
   const lines = r[0].out.trim().split("\n");
   assert.strictEqual(lines[0], '80 works found for "hope"; showing 20. (OpenAlex searches left today: about 95)');
   assert.strictEqual(lines.length, 21);
@@ -444,6 +461,12 @@ scenario("search", {}, [["search", "hope"], ["search", "despair", "--from", "200
   assert.strictEqual(r[6].err, "--sort must be relevance, cited or newest.\n");
   assert.match(r[7].err, /^OpenAlex's free daily allowance is used up .* https:\/\/openalex\.org\/settings\/api /);
   assert.match(r[8].err, /^Usage: search WORDS/);
+  const log = normLog(fs.readFileSync(path.join(roots[0], "notes", "searches.md"), "utf8")).split("\n");
+  assert.strictEqual(log[0], "# Searches");
+  assert.deepStrictEqual(log.slice(4), ["| Date | Source | Query (as sent) | Filters | Results | Shown |", "|---|---|---|---|---|---|",
+    "| DATE | OpenAlex search | hope |  | 80 | 20 |", "| DATE | OpenAlex search | despair | from 2000; to 2010; type article; sort cited | " + r[1].out.match(/^(\d+)/)[1] + " | " + r[1].out.match(/showing (\d+)/)[1] + " |",
+    '| DATE | OpenAlex search | hope\'s "política (new)*!" |  | 80 | 2 |', '| DATE | OpenAlex search | "politics of hope" democracy "public hope" |  | 80 | 1 |', ""],
+    "only the searches that ran; errors are not recorded");
 });
 scenario("search with an OpenAlex key", { openalexKey: true }, [["search", "hope", "--limit", "1"]], ([r], reqs) => {
   assert.ok(r.out.split("\n")[0].endsWith("(OpenAlex searches left today: about 999)"), r.out);
@@ -456,7 +479,7 @@ scenario("search without a Zotero project", { config: null, noKey: true }, [["se
   assert.ok(reqs.every((q) => q.path.startsWith("/openalex")));
 });
 scenario("cited-by and references", {}, [["cited-by", "https://doi.org/10.5555/SEED", "--limit", "5"], ["references", "10.5555/seed", "--limit", "10"],
-  ["references", "10.5555/norefs"], ["cited-by", "10.1234/unknown"], ["cited-by"]], ([c, r, nr, unk, u], reqs) => {
+  ["references", "10.5555/norefs"], ["cited-by", "10.1234/unknown"], ["cited-by"]], ([c, r, nr, unk, u], reqs, roots) => {
   assert.ok(c.out.startsWith('"The seed paper" is cited by 30 works in OpenAlex; showing the 5 most cited.\n'), c.out);
   assert.ok(r.out.startsWith('"The seed paper" has 60 references in OpenAlex; showing 10, most cited first.\n'), r.out);
   const cites = r.out.trim().split("\n").slice(1).map((l) => Number(l.match(/cited (\d+)/)[1]));
@@ -465,6 +488,10 @@ scenario("cited-by and references", {}, [["cited-by", "https://doi.org/10.5555/S
   assert.strictEqual(nr.out, 'OpenAlex lists no references for "A paper without references".\n');
   assert.strictEqual(unk.err, "OpenAlex has no record for DOI 10.1234/unknown.\n");
   assert.strictEqual(u.err, "Usage: cited-by DOI [--limit N]\n");
+  const log = normLog(fs.readFileSync(path.join(roots[0], "notes", "searches.md"), "utf8")).split("\n").slice(6);
+  assert.deepStrictEqual(log, ['| DATE | OpenAlex cited-by | doi:10.5555/seed "The seed paper" | most cited first | 30 | 5 |',
+    '| DATE | OpenAlex references | doi:10.5555/seed "The seed paper" | most cited first | 60 | 10 |',
+    '| DATE | OpenAlex references | doi:10.5555/norefs "A paper without references" |  | 0 | 0 |', ""]);
 });
 
 // ------------------------------------------------------------------ run
@@ -481,6 +508,7 @@ try {
       control(servers[side], "/__reset");
       if (sc.arm429) control(servers[side], "/__rate429?n=" + sc.arm429);
       if (sc.stale) control(servers[side], "/__stale?key=" + sc.stale);
+      if (sc.oa429) control(servers[side], "/__oa429");
       if (side === "real") setRealKeys(sc);
       results[side] = sc.steps.map((args) => (side === "mac" ? runMacSide(roots.mac, args, sc) : side === "real" ? runReal(roots.real, args) : runPs(roots.ps, roots.psHome, args, sc)));
       reqs[side] = requests(servers[side]).map(normReq);
@@ -496,6 +524,8 @@ try {
           assert.strictEqual(p.code, m.code, `${label}: exit code differs`);
         });
         assert.deepStrictEqual(reqs[OTHER], reqs.mac, "the requests differ " + order);
+        const log = (root) => { const p = path.join(root, "notes", "searches.md"); return fs.existsSync(p) ? normLog(fs.readFileSync(p, "utf8")) : null; };
+        assert.strictEqual(log(roots[OTHER]), log(roots.mac), "notes/searches.md differs " + order);
       }
       sc.expect(results.mac, reqs.mac, OTHER ? [roots.mac, roots[OTHER]] : [roots.mac]);
       console.log("ok    " + sc.name);

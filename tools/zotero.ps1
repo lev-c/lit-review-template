@@ -434,14 +434,91 @@ function Get-CrossrefItem([string]$Doi) {
 }
 
 # ---------------------------------------------------------------- OpenAlex (search, citations, open-access copies)
-function Invoke-OpenAlex([string]$Path, [switch]$Allow404) {
+# -Soft: a failure is returned as .Error instead of stopping the command.
+function Invoke-OpenAlex([string]$Path, [switch]$Allow404, [switch]$Soft) {
     $auth = if (Has-Key 'openalex') { 'openalex' } else { $null }
     $r = Invoke-Http GET ($OpenAlexApi + $Path) $auth
-    if ($r.Status -eq 0) { Die 'Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).' }
-    if ($r.Status -eq 429) { Die $OaBudget }
-    if ($r.Status -eq 404 -and $Allow404) { return $null }
-    if ($r.Status -ge 400) { Die "OpenAlex error $($r.Status)." }
-    return [pscustomobject]@{ Data = ($r.Text | ConvertFrom-Json); Headers = $r.Headers }
+    $msg = ''
+    if ($r.Status -eq 0) { $msg = 'Could not reach api.openalex.org. Check your internet connection (or whether it is blocked here).' }
+    elseif ($r.Status -eq 429) { $msg = $OaBudget }
+    elseif ($r.Status -eq 404 -and $Allow404) { return $null }
+    elseif ($r.Status -ge 400) { $msg = "OpenAlex error $($r.Status)." }
+    if ($msg) { if ($Soft) { return [pscustomobject]@{ Error = $msg; Data = $null; Headers = @{} } }; Die $msg }
+    return [pscustomobject]@{ Error = ''; Data = ($r.Text | ConvertFrom-Json); Headers = $r.Headers }
+}
+# Looks works up by DOI (normalised): 50 per request; a DOI with , or | (which cannot go in a filter) on its own.
+function Works-ForDois($Dois, [string]$Fields, [switch]$Soft) {
+    $want = @{}; foreach ($d in $Dois) { $want[$d] = $true }
+    $found = @{}; $last = $null
+    $batchable = @($Dois | Where-Object { $_ -notmatch '[,|]' })
+    for ($i = 0; $i -lt $batchable.Count; $i += 50) {
+        $part = @($batchable[$i..([Math]::Min($i + 50, $batchable.Count) - 1)] | ForEach-Object { Enc $_ }) -join '%7C'
+        $last = Invoke-OpenAlex "/works?filter=doi:$part&per_page=100&select=$Fields" -Soft:$Soft
+        if ($last.Error) { return [pscustomobject]@{ Found = $found; Last = $null; Error = $last.Error } }
+        foreach ($w in @(@($last.Data.results) | Where-Object { $null -ne $_ })) {
+            $d = Work-Doi $w
+            if ($d -and $want.ContainsKey($d) -and -not $found.ContainsKey($d)) { $found[$d] = $w }
+        }
+    }
+    foreach ($d in @($Dois | Where-Object { $_ -match '[,|]' })) {
+        $r = Invoke-OpenAlex ('/works/doi:' + (Enc $d) + "?select=$Fields") -Allow404 -Soft:$Soft
+        if ($r -and $r.Error) { return [pscustomobject]@{ Found = $found; Last = $null; Error = $r.Error } }
+        if ($r) { $found[$d] = $r.Data }
+    }
+    return [pscustomobject]@{ Found = $found; Last = $last; Error = '' }
+}
+# The items to work on: those in --collection (in list order), then the keys given (unknown keys reported).
+function Item-KeysFor([string]$Lib, [hashtable]$Items, $A) {
+    $keys = New-Object Collections.Generic.List[string]
+    $script:CollectionName = ''
+    if ($A.Opts['--collection']) {
+        $coll = Resolve-Collection (Get-Collections $Lib) $A.Opts['--collection']
+        $script:CollectionName = [string]$coll.data.name
+        foreach ($it in (Sorted-Items $Items)) {
+            if ($it.itemType -cne 'note' -and $it.itemType -cne 'attachment' -and (@($it.collections) -ccontains [string]$coll.key)) { $keys.Add([string]$it.key) }
+        }
+    }
+    foreach ($k in $A.Unique) {
+        if ($keys.Contains($k)) { continue }
+        if ($Items.ContainsKey($k)) { $keys.Add($k) } else { Say "NOT FOUND $k : no item with this key in the library" }
+    }
+    return ,$keys.ToArray()
+}
+# Which of these items OpenAlex marks as retracted.
+function Retraction-Check([hashtable]$Items, $Keys, [switch]$Soft) {
+    $byDoi = @{}
+    $dois = New-Object Collections.Generic.List[string]
+    $noDoi = New-Object Collections.Generic.List[string]
+    foreach ($k in $Keys) {
+        $d = Norm-Doi $Items[$k].DOI
+        if (-not $d) { $noDoi.Add($k) } elseif (-not $byDoi.ContainsKey($d)) { $byDoi[$d] = $k; $dois.Add($d) }
+    }
+    $lk = Works-ForDois $dois 'id,doi,is_retracted' -Soft:$Soft
+    if ($lk.Error) { return [pscustomobject]@{ Error = $lk.Error } }
+    $checked = New-Object Collections.Generic.List[string]
+    $notFound = New-Object Collections.Generic.List[string]
+    $retracted = New-Object Collections.Generic.List[string]
+    foreach ($d in $dois) {
+        if (-not $lk.Found.ContainsKey($d)) { $notFound.Add($byDoi[$d]); continue }
+        $checked.Add($byDoi[$d])
+        if ($lk.Found[$d].is_retracted -eq $true) { $retracted.Add($byDoi[$d]) }
+    }
+    return [pscustomobject]@{ Error = ''; Checked = $checked.ToArray(); NoDoi = $noDoi.ToArray(); NotFound = $notFound.ToArray(); Retracted = $retracted.ToArray(); Last = $lk.Last }
+}
+function Retracted-Line([hashtable]$Items, [string]$K) { return "RETRACTED          $K  $(Item-Label $Items[$K])  $(Doi-Link (Norm-Doi $Items[$K].DOI))" }
+
+# Every OpenAlex search is added to notes/searches.md (a file only the helper writes), for the review's search record.
+$SearchLog = 'notes/searches.md'
+$SearchLogHead = (@('# Searches', '',
+    'Every OpenAlex search run through the Zotero helper, added automatically (newest last). Do not edit the rows; record notes, and searches in other databases, in search_log.md.',
+    '', '| Date | Source | Query (as sent) | Filters | Results | Shown |', '|---|---|---|---|---|---|', '') -join "`n")
+function Log-Search($Cells) {
+    $when = (Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    $row = '| ' + ((@(@($when) + @($Cells)) | ForEach-Object { ((([string]$_) -replace '\|', '\|') -replace '\s+', ' ').Trim() }) -join ' | ') + ' |'
+    $path = In-Project $SearchLog
+    $text = Read-TextFile $path
+    if ($null -eq $text -or -not $text.Trim()) { $text = $SearchLogHead } elseif (-not $text.EndsWith("`n")) { $text += "`n" }
+    try { Write-TextFile $path ($text + $row + "`n") } catch { }   # no notes folder: not recorded
 }
 function Short-Id($id) { return ([string]$id -replace '^https://openalex\.org/', '') }
 function Work-Doi($w) { if ($w.doi) { return (Norm-Doi $w.doi) } else { return '' } }
@@ -994,6 +1071,10 @@ function Cmd-Check {
     }
     Say ''
     Say "$($keys.Count) sources cited: $read read in full, $abs abstract only, $pull not read yet, $none without a status, $missing not in the library."
+    $rc = Retraction-Check $items @($keys | Where-Object { $items.ContainsKey($_) }) -Soft
+    if ($rc.Error) { Say ('Retractions not checked: ' + $rc.Error); return }
+    Say "Retractions (OpenAlex): $($rc.Checked.Count) checked, $($rc.NoDoi.Count + $rc.NotFound.Count) not checked (no DOI, or not in OpenAlex), $($rc.Retracted.Count) retracted."
+    foreach ($k in $rc.Retracted) { Say (Retracted-Line $items $k) }
 }
 
 # Where to find each item's PDF: in pdfs/ or in the local Zotero storage.
@@ -1194,13 +1275,14 @@ function Cmd-Search {
     $q = (@($a.Words | ForEach-Object { $w = $_.Trim(); if ($w -match '\s' -and $w -notmatch '^".*"$') { '"' + $w + '"' } else { $w } }) -join ' ').Trim()
     if (-not $q) { Die 'Usage: search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]' }
     $limit = Get-Limit $a 20 100
-    $filters = @()
+    $filters = @(); $shown = @()
     foreach ($o in @('--from', '--to')) {
         if (-not $a.Opts.ContainsKey($o)) { continue }
         if ($a.Opts[$o] -notmatch '^[0-9]{4}$') { Die "$o must be a year, like 2015." }
         $filters += $(if ($o -ceq '--from') { "from_publication_date:$($a.Opts[$o])-01-01" } else { "to_publication_date:$($a.Opts[$o])-12-31" })
+        $shown += ($o.Substring(2) + ' ' + $a.Opts[$o])
     }
-    if ($a.Opts['--type']) { $filters += 'type:' + (Enc $a.Opts['--type']) }
+    if ($a.Opts['--type']) { $filters += 'type:' + (Enc $a.Opts['--type']); $shown += ('type ' + $a.Opts['--type']) }
     $sortName = if ($a.Opts['--sort']) { $a.Opts['--sort'] } else { 'relevance' }
     $sorts = @{ relevance = ''; cited = 'cited_by_count:desc'; newest = 'publication_date:desc' }
     if (-not (@('relevance', 'cited', 'newest') -ccontains $sortName)) { Die '--sort must be relevance, cited or newest.' }
@@ -1212,6 +1294,8 @@ function Cmd-Search {
     $results = @(@($r.Data.results) | Where-Object { $null -ne $_ })
     Say ("$([string]$r.Data.meta.count) works found for `"$q`"; showing $($results.Count)." + (Searches-Left $r.Headers))
     for ($i = 0; $i -lt $results.Count; $i++) { Say (Format-Work $results[$i] ($i + 1) $dois) }
+    if ($sort) { $shown += "sort $sortName" }
+    Log-Search @('OpenAlex search', $q, ($shown -join '; '), [string]$r.Data.meta.count, $results.Count)
 }
 
 function Cmd-CitedBy {
@@ -1224,6 +1308,7 @@ function Cmd-CitedBy {
     $results = @(@($r.Data.results) | Where-Object { $null -ne $_ })
     Say "`"$(Clean-Text $w.display_name)`" is cited by $([string]$r.Data.meta.count) works in OpenAlex; showing the $($results.Count) most cited."
     for ($i = 0; $i -lt $results.Count; $i++) { Say (Format-Work $results[$i] ($i + 1) $dois) }
+    Log-Search @('OpenAlex cited-by', ('doi:' + (Norm-Doi $a.Words[0]) + ' "' + (Clean-Text $w.display_name) + '"'), 'most cited first', [string]$r.Data.meta.count, $results.Count)
 }
 
 function Cmd-References {
@@ -1232,7 +1317,8 @@ function Cmd-References {
     $limit = Get-Limit $a 100 500
     $w = Work-ByDoi $a.Words[0] 'id,display_name,referenced_works'
     $ids = @(@($w.referenced_works) | Where-Object { $_ } | ForEach-Object { Short-Id $_ })
-    if ($ids.Count -eq 0) { Say "OpenAlex lists no references for `"$(Clean-Text $w.display_name)`"."; return }
+    $what = 'doi:' + (Norm-Doi $a.Words[0]) + ' "' + (Clean-Text $w.display_name) + '"'
+    if ($ids.Count -eq 0) { Say "OpenAlex lists no references for `"$(Clean-Text $w.display_name)`"."; Log-Search @('OpenAlex references', $what, '', 0, 0); return }
     $dois = Library-DoisIfAvailable
     $works = @()
     for ($i = 0; $i -lt $ids.Count; $i += 50) {
@@ -1245,6 +1331,7 @@ function Cmd-References {
     $arr = @($arr | Select-Object -First $limit)
     Say "`"$(Clean-Text $w.display_name)`" has $($ids.Count) references in OpenAlex; showing $($arr.Count), most cited first."
     for ($i = 0; $i -lt $arr.Count; $i++) { Say (Format-Work $arr[$i] ($i + 1) $dois) }
+    Log-Search @('OpenAlex references', $what, 'most cited first', $ids.Count, $arr.Count)
 }
 
 # Works cited by several of the given papers that are not in the library: what the user's reading points to but
@@ -1261,17 +1348,8 @@ function Cmd-Gaps {
     }
     $lib = Get-Library
     $items = Sync-Cache $lib
-    $keys = New-Object Collections.Generic.List[string]
-    if ($a.Opts['--collection']) {
-        $coll = [string](Resolve-Collection (Get-Collections $lib) $a.Opts['--collection']).key
-        foreach ($it in (Sorted-Items $items)) {
-            if ($it.itemType -cne 'note' -and $it.itemType -cne 'attachment' -and (@($it.collections) -ccontains $coll)) { $keys.Add([string]$it.key) }
-        }
-    }
-    foreach ($k in $a.Unique) {
-        if ($keys.Contains($k)) { continue }
-        if ($items.ContainsKey($k)) { $keys.Add($k) } else { Say "NOT FOUND $k : no item with this key in the library" }
-    }
+    $keys = Item-KeysFor $lib $items $a
+    $what = $(if ($script:CollectionName) { "collection `"$($script:CollectionName)`", " } else { '' }) + "$($keys.Count) items"
     $byDoi = @{}
     $dois = New-Object Collections.Generic.List[string]
     $noDoi = New-Object Collections.Generic.List[string]
@@ -1279,27 +1357,16 @@ function Cmd-Gaps {
         $d = Norm-Doi $items[$k].DOI
         if (-not $d) { $noDoi.Add($k) } elseif (-not $byDoi.ContainsKey($d)) { $byDoi[$d] = $k; $dois.Add($d) }
     }
-    $seeds = @{}; $last = $null; $seedFields = 'id,doi,referenced_works'
-    $batchable = @($dois | Where-Object { $_ -notmatch '[,|]' })
-    for ($i = 0; $i -lt $batchable.Count; $i += 50) {
-        $part = @($batchable[$i..([Math]::Min($i + 50, $batchable.Count) - 1)] | ForEach-Object { Enc $_ }) -join '%7C'
-        $last = Invoke-OpenAlex "/works?filter=doi:$part&per_page=100&select=$seedFields"
-        foreach ($w in @(@($last.Data.results) | Where-Object { $null -ne $_ })) {
-            $d = Work-Doi $w
-            if ($d -and $byDoi.ContainsKey($d) -and -not $seeds.ContainsKey($d)) { $seeds[$d] = $w }
-        }
-    }
-    foreach ($d in @($dois | Where-Object { $_ -match '[,|]' })) {   # a DOI with , or | cannot go in a filter
-        $r = Invoke-OpenAlex ('/works/doi:' + (Enc $d) + "?select=$seedFields") -Allow404
-        if ($r) { $seeds[$d] = $r.Data }
-    }
+    $lk = Works-ForDois $dois 'id,doi,referenced_works'
+    $seeds = $lk.Found; $last = $lk.Last
     $found = @($dois | Where-Object { $seeds.ContainsKey($_) })
     $notFound = @($dois | Where-Object { -not $seeds.ContainsKey($_) } | ForEach-Object { $byDoi[$_] })
     $left = if ($last) { Searches-Left $last.Headers } else { '' }
     Say ("$($keys.Count) " + $(if ($keys.Count -eq 1) { 'item' } else { 'items' }) + ": $($found.Count) found in OpenAlex, $($noDoi.Count) without a DOI, $($notFound.Count) not in OpenAlex." + $left)
     if ($noDoi.Count) { Say ('Without a DOI (add one in Zotero to include them): ' + ($noDoi -join ', ')) }
     if ($notFound.Count) { Say ('Not in OpenAlex: ' + ($notFound -join ', ')) }
-    if ($found.Count -eq 0) { return }
+    $filterText = "cited by at least $min; not in the library"
+    if ($found.Count -eq 0) { Log-Search @('OpenAlex gaps', $what, $filterText, 0, 0); return }
     $seedIds = @{}; $counts = @{}; $citers = @{}
     $ids = New-Object Collections.Generic.List[string]
     foreach ($d in $found) { $seedIds[(Short-Id $seeds[$d].id)] = $true }
@@ -1346,6 +1413,7 @@ function Cmd-Gaps {
     $plus = if ($capped) { '+' } else { '' }
     $capNote = if ($capped) { ' (Only the 200 cited most often were checked; raise --min to narrow.)' } else { '' }
     Say "Together they cite $($ids.Count) other works. Cited by at least $min of them: $($cand.Count)$plus, of which $inLib are already in your library.$capNote"
+    Log-Search @('OpenAlex gaps', $what, $filterText, $works.Count, [Math]::Min($limit, $works.Count))
     if ($works.Count -eq 0) { Say "Nothing cited by at least $min of these papers is missing from your library."; return }
     $shown = @($works | Select-Object -First $limit)
     Say "Not in your library (showing $($shown.Count) of $($works.Count), most cited by these papers first):"
@@ -1355,6 +1423,25 @@ function Cmd-Gaps {
         $more = if ($by.Count -gt 5) { " +$($by.Count - 5) more" } else { '' }
         Say ((Format-Work $shown[$j] ($j + 1) @{}) + "  [cited by $($by.Count): $list$more]")
     }
+}
+
+# Which of these papers OpenAlex marks as retracted (its data comes from Retraction Watch and the publishers).
+function Cmd-Retractions {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0 -and -not $a.Opts['--collection']) { Die 'Usage: retractions --collection KEY-or-name | ITEMKEY [ITEMKEY ...]' }
+    $lib = Get-Library
+    $items = Sync-Cache $lib
+    $keys = Item-KeysFor $lib $items $a
+    $rc = Retraction-Check $items $keys
+    $left = if ($rc.Last) { Searches-Left $rc.Last.Headers } else { '' }
+    Say ("$($keys.Count) " + $(if ($keys.Count -eq 1) { 'item' } else { 'items' }) + ": $($rc.Checked.Count) checked in OpenAlex, $($rc.NoDoi.Count) without a DOI, $($rc.NotFound.Count) not in OpenAlex." + $left)
+    if ($rc.NoDoi.Count) { Say ('Without a DOI (not checked): ' + ($rc.NoDoi -join ', ')) }
+    if ($rc.NotFound.Count) { Say ('Not in OpenAlex (not checked): ' + ($rc.NotFound -join ', ')) }
+    foreach ($k in $rc.Retracted) { Say (Retracted-Line $items $k) }
+    if ($rc.Checked.Count -eq 0) { return }
+    $n = $rc.Retracted.Count
+    if ($n) { Say ("$n of the $($rc.Checked.Count) checked " + $(if ($n -eq 1) { 'is' } else { 'are' }) + ' marked retracted. Open the link to read the retraction notice before relying on ' + $(if ($n -eq 1) { 'it.' } else { 'them.' })) }
+    else { Say "None of the $($rc.Checked.Count) checked is marked retracted." }
 }
 
 # ---------------------------------------------------------------- setup (interactive; double-click setup-windows.bat)
@@ -1485,7 +1572,10 @@ Your library (read only):
   cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]
                               formatted references, made by Zotero
   check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?
-Finding papers (OpenAlex; read only):
+                              retracted? (OpenAlex)
+  retractions --collection C | ITEMKEY [...]
+                              which of these papers are marked retracted (OpenAlex)
+Finding papers (OpenAlex; read only; each search is added to notes/searches.md):
   search WORDS [--from YEAR] [--to YEAR] [--type T] [--sort relevance|cited|newest] [--limit N]
   cited-by DOI [--limit N]    newer works that cite this one (most cited first)
   references DOI [--limit N]  the works this one cites
@@ -1544,6 +1634,7 @@ switch ($Command) {
     'cited-by'       { Cmd-CitedBy }
     'references'     { Cmd-References }
     'gaps'           { Cmd-Gaps }
+    'retractions'    { Cmd-Retractions }
     'highlights'     { Cmd-Highlights }
     'fulltext'       { Cmd-Fulltext }
     default          { Cmd-Help }

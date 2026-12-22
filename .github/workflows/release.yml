@@ -1,0 +1,60 @@
+# Publishes a new version: GitHub -> Actions -> "release" -> Run workflow.
+# 1. Runs all the tests (on a real Mac and on Windows); stops if any fails.
+# 2. Builds the two downloads with dev/package.js.
+# 3. Creates the release "v<VERSION>" (the date in the VERSION file) with both zips attached, marked as the latest.
+# Change VERSION (and commit and push) before each release: an existing version is never replaced.
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to create the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Read and check the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}[a-z]?$'; then
+            echo "::error::VERSION must be a date like 2026-12-22 (or 2026-12-22b for a second release that day); it is '$v'."
+            exit 1
+          fi
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "::error::Version v$v is already released. Change VERSION (for example to today's date), commit, push, and run this again."
+            exit 1
+          fi
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - name: Build the downloads
+        run: node dev/package.js
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          cat > notes.md <<'EOF'
+          **Download the zip for your computer:**
+          - Windows: `lit-review-template-windows.zip`
+          - Mac: `lit-review-template-mac.zip`
+
+          Unzip it, open the folder in VS Code, and follow `README.md` ("Start here").
+
+          **Already using the template?** Unzip the new version somewhere else (for example Downloads) and ask Claude: *"Update the template from [that folder]."* Your notes, PDFs and settings are kept.
+          EOF
+          gh release create "$TAG" dev/dist/lit-review-template-windows.zip dev/dist/lit-review-template-mac.zip \
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest

@@ -9,7 +9,7 @@ const KEY = "FAKE-KEY-123";
 const ALPHA = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 const keyFor = (prefix, n) => { let s = ""; for (let i = 0; i < 4; i++) { s = ALPHA[n % 33] + s; n = Math.floor(n / 33); } return prefix + s; };
 const K = (n) => keyFor("PAPR", n);          // item keys: PAPR2223, PAPR2224, ...
-let port = 0, state, rate429 = 0, stale = null;
+let port = 0, state, rate429 = 0, stale = null, oa429 = false;
 
 function fresh() {
   const items = {};
@@ -77,7 +77,7 @@ function work(n, extra = {}) {
     authorships: Array.from({ length: n % 5 }, (_, i) => ({ author: { display_name: `Given${i} M. Family${n}x${i}` } })),
     primary_location: n % 4 === 0 ? null : { source: { display_name: n % 3 === 0 ? "Political Psychology" : "Journal of Hope Studies" } },
     cited_by_count: (n * 37) % 500, open_access: { is_oa: n % 2 === 0 }, type: n % 6 === 0 ? "book-chapter" : "article",
-    referenced_works: [], best_oa_location: null, locations: [] }, extra);
+    referenced_works: [], best_oa_location: null, locations: [], is_retracted: n === 3 }, extra);
 }
 for (let n = 1; n <= 80; n++) work(n);
 work(999, { doi: "https://doi.org/10.5555/seed", display_name: "The seed paper", referenced_works: Array.from({ length: 60 }, (_, i) => "https://openalex.org/W" + (i + 1)) });
@@ -125,7 +125,8 @@ http.createServer((req, res) => {
       res.end(data === undefined ? "" : typeof data === "string" ? data : JSON.stringify(data).split("__PORT__").join(String(port)));
     };
     if (p === "/__stale") { stale = q.get("key"); return send(200, {}); }   // the next batch update of this object fails as changed
-    if (p === "/__reset") { state = fresh(); rate429 = 0; stale = null; fs.writeFileSync(logFile, ""); return send(200, {}); }
+    if (p === "/__oa429") { oa429 = true; return send(200, {}); }   // OpenAlex refuses everything (allowance used up)
+    if (p === "/__reset") { state = fresh(); rate429 = 0; stale = null; oa429 = false; fs.writeFileSync(logFile, ""); return send(200, {}); }
     if (p === "/__rate429") { rate429 = Number(q.get("n")); return send(200, {}); }
     fs.appendFileSync(logFile, JSON.stringify({ method: req.method, path: req.url, key: req.headers["zotero-api-key"] || null, auth: req.headers.authorization || null,
       version: req.headers["zotero-api-version"] || null, ifVersion: req.headers["if-unmodified-since-version"] || null,
@@ -143,6 +144,7 @@ http.createServer((req, res) => {
     if (p.startsWith("/openalex/")) {
       const auth = req.headers.authorization;
       if (auth && auth !== "Bearer FAKE-OA-KEY") return send(401, { error: "bad key" });
+      if (oa429) return send(429, { error: "Rate limit exceeded" });
       const headers = { "X-RateLimit-Remaining": auth ? "9990" : "950" };
       if (p.startsWith("/openalex/works/doi:")) {
         const w = worksByDoi[decodeURIComponent(p.slice("/openalex/works/doi:".length)).toLowerCase()];

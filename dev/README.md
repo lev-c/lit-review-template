@@ -6,7 +6,7 @@ The template is the folder above this one. This folder holds the tests and the p
 
 | File | What it is |
 |---|---|
-| `test-commands.js` | **The main test.** 36 scenarios covering every command, each run through two helpers (on Windows: Windows PowerShell and the Mac layer through `mac-shim.js`; on GitHub's Mac: the real Mac helper and `mac-shim.js`) against a simulated Zotero/OpenAlex/Crossref (`mock-server.js`). Output and requests must be identical; then expectations check the output. About 2.5 minutes. `node dev/test-commands.js` (`--show` prints every output; a word filters scenarios) |
+| `test-commands.js` | **The main test.** 38 scenarios covering every command, each run through two helpers (on Windows: Windows PowerShell and the Mac layer through `mac-shim.js`; on GitHub's Mac: the real Mac helper and `mac-shim.js`) against a simulated Zotero/OpenAlex/Crossref (`mock-server.js`). Output and requests must be identical; then expectations check the output. About 2.5 minutes. `node dev/test-commands.js` (`--show` prints every output; a word filters scenarios) |
 | `test-mac-layer.js` | Mac-only checks of `tools/zotero-mac.js`: setup steps, Keychain use (once per key; keys never in a command line), downloads, temp files. `node dev/test-mac-layer.js` |
 | `test-core.js` | Real Crossref (needs internet): 7 real DOIs give identical records in both helpers; title matching. `node dev/test-core.js` |
 | `mock-server.js`, `mac-shim.js` | The simulated services (one process, `POST /__reset`), and the stand-in for macOS (Apple's JavaScript bridge, `security`; real curl and bash) |
@@ -27,8 +27,16 @@ The template is the folder above this one. This folder holds the tests and the p
 - The real-Mac mode (`REAL_MAC=1`) adds and removes Keychain items, so `test-commands.js` refuses it outside GitHub's machines.
 - `zotero.sh` and `setup-mac.command` keep LF line endings (`.gitattributes`); `package.js` refuses CRLF in Mac files.
 
-## Publishing
-1. Run the three tests, push, and check that the GitHub run is green. Then `node dev/package.js`.
-2. On GitHub: Releases -> Draft a new release -> attach both zips from `dist/` -> tell users to download the zip for their system.
-3. People who download the repository itself ("Code -> Download ZIP") get both helpers (and `dev/`, `.github/`, which they can ignore). For that copy to work on a Mac, the two Mac scripts must be
-   committed as executable: after `git add`, run `git update-index --chmod=+x zotero.sh setup-mac.command` (once) in the template repository.
+## Publishing a new version
+1. Change `VERSION` to today's date (`2026-12-22`; a second release the same day: `2026-12-22b`). Add the changes to `CHANGELOG.md`.
+2. Run the three tests here, commit and push, and check that the **tests** run on GitHub is green (Actions tab).
+3. On GitHub: **Actions -> release -> Run workflow** (branch `main`). It runs all the tests again (real Mac and Windows), builds both zips
+   with `package.js`, and publishes the release `v<VERSION>` with the two zips attached, marked as the latest. It refuses a version that is
+   already released, so an old download is never replaced. Users find it at https://github.com/lev-c/lit-review-template/releases/latest
+   (the README and the update-template skill link there).
+4. To edit the release text afterwards: Releases -> the release -> Edit.
+
+`node dev/package.js` builds the same zips locally (`dev/dist/`) for a look before publishing.
+
+People who download the repository itself ("Code -> Download ZIP") get both helpers (and `dev/`, `.github/`, which they can ignore). For that copy
+to work on a Mac, the two Mac scripts are committed as executable (`git update-index --chmod=+x zotero.sh setup-mac.command`, done once).

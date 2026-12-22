@@ -23,7 +23,7 @@ Stages: 1. title and abstract; 2. full text (only for those included at stage 1,
 
 ## PRISMA counts
 Keep these at the top of `notes/search_log.md`, and update them after each stage:
-- Records found, per source (from the search log)
+- Records found, per source (from `notes/searches.md` and the search log)
 - Duplicates removed
 - Records screened (title and abstract); excluded
 - Full texts sought; not retrieved

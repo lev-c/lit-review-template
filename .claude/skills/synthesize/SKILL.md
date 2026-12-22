@@ -22,4 +22,5 @@ Run `zotero check notes/03_synthesis.md`. Each cited key is reported as:
 - `OK (read in full)`
 - `ABSTRACT ONLY` / `NOT READ (to-pull)` / `NO READ STATUS`: the claim rests on a paper that was not read. Read it (read-paper skill), soften the claim, or tell the user.
 - `NOT IN LIBRARY`: a wrong key or a source that was never added. Fix it; never leave it.
-Report the summary line to the user. Then offer the cite-and-export skill for the reference list.
+- `RETRACTED` (after the summary): OpenAlex marks the paper as retracted. Tell the user at once, with the link to the retraction notice. Do not use it as evidence; cite it only to discuss the retraction, and say so in the text. If the check says "Retractions not checked", say that too.
+Report the summary lines to the user. Then offer the cite-and-export skill for the reference list.

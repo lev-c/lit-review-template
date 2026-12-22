@@ -13,7 +13,7 @@ Works on **Windows** and **Mac**, with nothing else to install.
 | Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
 | Sort your library: put papers into collections, move them between collections, create, rename and rearrange collections, set reading status | Search Web of Science, Scopus or other subscription databases |
 | Find your PDFs, download legal open-access copies, read them, and read your own highlights and notes from Zotero | See your Zotero key |
-| Write notes and a synthesis, check every citation, make reference lists in any style | Guarantee a complete systematic search on its own |
+| Write notes and a synthesis, check every citation (and whether any cited paper was retracted), make reference lists in any style | Guarantee a complete systematic search on its own |
 
 ## Set up
 
@@ -63,6 +63,7 @@ Other things to try:
 - *"Which of these papers are already in my library? [paste DOIs or titles]"*
 - *"What does Lindroth (2019) cite, and who cites it?"*
 - *"What do the papers in my Hope collection cite that I don't have yet?"*
+- *"Is any paper in my library retracted?"*
 - *"Summarise my highlights on these three papers."* (Highlights and comments you made in Zotero's PDF reader.)
 - *"Which papers in my Hope collection have no PDF yet? Give me the links."*
 - *"Sort my Hope collection into themes."* (Claude reads the abstracts, writes a plan with a reason for each paper, and changes nothing until you approve it. Empty collections are left for you to delete.)
@@ -75,9 +76,11 @@ Other things to try:
 
 *Off campus?* If your library has a proxy address (often called "off-campus access"; it looks like `https://proxy.youruniversity.edu/login?url=`), give it to Claude once and the links will open through it.
 
+**Your searches are recorded.** Every search Claude runs is added to `notes/searches.md` with the date, the exact query and the number of results, for the methods section of your review.
+
 **Your notes stay private.** `notes/`, `pdfs/` and your settings are excluded from git, so they are not published if you put this folder on GitHub (only the blank brief and status templates are). Back them up yourself (for example in a cloud folder).
 
-**Updating:** the version is in `VERSION`. To update, download the newer version, unzip it outside this folder and ask Claude: *"Update the template from [folder]."* Your notes, PDFs and settings are kept.
+**Updating:** the version is in `VERSION`. To update, download the newer version from <https://github.com/lev-c/lit-review-template/releases/latest>, unzip it outside this folder and ask Claude: *"Update the template from [folder]."* Your notes, PDFs and settings are kept.
 
 ## If something goes wrong
 
