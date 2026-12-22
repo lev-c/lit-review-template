@@ -1,5 +1,14 @@
 # Changelog: literature-review template
 
+## 2026-12-22 (a shorter start; writing only on request, in APA style)
+- start-review asks one question (the research question or guiding topic; papers and a collection optional) instead of a
+  seven-part interview. Type of review, scope, criteria and audience are asked only when the user wants a scoping or systematic review,
+  or a written text. The search plan is no longer written by default. The brief template is shortened to match.
+- CLAUDE.md: Claude is the user's assistant for finding and organising literature; it writes a review only when asked.
+- synthesize: formal academic prose in APA 7 (paragraphs, APA heading levels, hedged claims, APA tense, no lists, bold or chat
+  phrasing; a truthful account of how the literature was found). cite-and-export: the rules for turning `[@KEY]` into APA 7 in-text
+  citations (parenthetical and narrative), the reference list under "References", and APA 7 formatting for the Word version.
+
 ## 2026-12-22 (Windows: awkward names)
 - `.\zotero.cmd` goes through cmd.exe, which cuts an argument at `& | < > ^` when it has no spaces (`R&D` ran "D" as a command),
   expands `%NAME%`, and (from PowerShell 5.1) loses `"` inside arguments; Git Bash also rewrote path-like arguments (`/Methods`). None

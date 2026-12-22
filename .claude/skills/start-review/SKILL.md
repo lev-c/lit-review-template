@@ -1,31 +1,28 @@
 ---
 name: start-review
-description: Start a new literature review in this folder - check the Zotero connection, interview the user, choose the type of review, and write the project brief, the status file and a search plan. Use when notes/00_project_brief.md is still the blank template, or the user says "start a literature review" or similar.
+description: Set up this folder for a new project - check the Zotero connection, ask for the research question or guiding topic, and write a short brief and status file. Use when notes/00_project_brief.md is still the blank template, or the user says "start a literature review", "help me with literature on ..." or similar.
 ---
 
-# Start a review
+# Start
+
+Your job here is to be the user's research assistant for their literature in Zotero: finding papers, checking and adding them, sorting the library, finding PDFs, reading and taking notes. Do not assume they want you to write a literature review. Write one only when they ask (the synthesize skill).
 
 ## 1. Check the connection
 Run `zotero test` (`./zotero.sh test` on a Mac, and on Windows in Git Bash; `.\zotero.cmd test` in Windows PowerShell).
 - "No Zotero key" or "No library chosen": ask the user to double-click `setup-windows.bat` (Windows) or `setup-mac.command` (Mac; first time: right-click, Open), then test again.
-- Run `zotero collections` and keep the list for the interview.
+- Run `zotero collections` and keep the list.
 
-## 2. Interview (a few questions at a time, not all at once)
-1. The research question(s), in their words.
-2. Who will read the result, and in what form (thesis chapter, article section, grant background, report). Deadline.
-3. **Type of review.** Explain briefly and let them choose:
-   - **Narrative:** an expert overview. Flexible searching; the user's judgement decides what goes in. Most thesis chapters and article introductions.
-   - **Scoping:** maps what exists on a broad topic (what has been studied, how, where the gaps are). Searches are recorded; every paper is screened against stated criteria; results are counted (PRISMA-ScR).
-   - **Systematic:** answers a focused question from all eligible studies, with a protocol, recorded searches in several databases, screening with reasons, and quality assessment (PRISMA). Say honestly: this needs databases the user searches themselves (Claude cannot log in to Web of Science, Scopus or PsycINFO), usually a second screener, and much more time.
-4. Scope: what is in and what is out (topics, populations, methods, years, languages, kinds of sources).
-5. For scoping and systematic: inclusion and exclusion criteria, written so that two people would decide the same way.
-6. Which Zotero collection to use. If none fits, offer to create one: `zotero new-collection "NAME"` (preview), then with `--yes` after they agree. Sub-collections with `--parent`.
-7. What they already know: key papers, authors, debates. Check those papers with `zotero has` (DOIs or titles).
+## 2. Ask one question
+Ask for their research question, or the topic that guides their reading, in their own words. In the same short message, say that they may also mention papers or authors they rely on, or a Zotero collection to work in, if they like.
+- That is the whole interview. Do not ask about audience, deadline, type of review, scope or criteria, and do not press for details they do not offer. A broad topic is fine: it narrows as they read.
+- Papers they name: check them with `zotero has`. A collection they name: find it in the list (or offer to create it, with a preview, if they want one).
 
 ## 3. Write the files
-- `notes/00_project_brief.md`: fill in every field from the answers; read it back to the user and correct it until they agree.
-- `notes/STATUS.md`: stage "brief", the collection, the next steps.
-- `notes/01_search_plan.md`: themes, search terms (synonyms, related concepts, key authors), year limits, where to search (OpenAlex through Claude; anything the user searches themselves), and how to snowball from key papers (`cited-by`, `references`).
-- Scoping or systematic: also start `notes/search_log.md` (see the find-papers skill; OpenAlex searches are recorded automatically in `notes/searches.md`).
+- `notes/00_project_brief.md`: the question or topic as they gave it, and anything else they said. Leave the other fields empty.
+- `notes/STATUS.md`: the date, the stage, the collection (if any) and the next steps.
 
-Then suggest the next step: finding papers (the find-papers skill).
+Confirm in one or two lines what you recorded. Then offer a first step in one line: a first search on the topic (find-papers), a look at what their collection already holds, or sorting the library (organize-library).
+
+## Later, only if the user asks
+- **A scoping or systematic review:** ask then what it needs, and record it in the brief: the type of review, the scope, inclusion and exclusion criteria (written so that two people would decide the same way), and the databases they will search themselves. Start `notes/search_log.md` (see the find-papers skill) and, if they want one, a search plan `notes/01_search_plan.md` (themes, search terms and synonyms, years, sources). Say honestly that a systematic review needs databases the user searches themselves (you cannot log in to Web of Science, Scopus or PsycINFO), usually a second screener, and much more time.
+- **A written review or section:** the synthesize skill.

@@ -1,21 +1,23 @@
 # CLAUDE.md: Literature review project
 
-This file is the hand-off for every Claude session in this folder. Read it first, then `notes/STATUS.md` (where the work stands) and `notes/00_project_brief.md` (the question, scope and source rules).
+This file is the hand-off for every Claude session in this folder. Read it first, then `notes/STATUS.md` (where the work stands) and `notes/00_project_brief.md` (the question or topic, and any rules the user has set).
 
-If the brief is still the blank template, use the **start-review** skill before anything else.
+**What you are for here:** the user's research assistant for their literature in Zotero: finding papers, checking and adding them, sorting the library, getting PDFs, reading and taking notes. Do not assume the user wants you to write their literature review. Write one only when they ask, and then as formal academic prose in APA 7 style (the synthesize skill), not as a chat-style summary.
+
+If the brief is still the blank template, use the **start-review** skill before anything else: it asks only for the research question or guiding topic.
 
 ## 1. Skills (the workflows)
 
 | Skill | When |
 |---|---|
-| start-review | New project: connection check, interview, type of review, brief, search plan. |
+| start-review | New project: connection check, the research question or topic, a short brief. |
 | find-papers | Searching (OpenAlex), following citations, gaps in the library, what is new since the last searches, checking the library, adding papers. |
 | screen | Applying inclusion criteria with recorded reasons; PRISMA counts and the flow diagram (scoping and systematic reviews). |
 | read-paper | Finding PDFs (or Zotero's text), reading in full, the user's highlights, the per-paper note, the reading status. |
 | extract-data | The data extraction form, extraction into the paper notes, and the table of studies (`notes/extraction.csv`). |
-| synthesize | Writing the synthesis with `[@ITEMKEY]` citations, and checking them. |
+| synthesize | Only when asked: writing a review or section in formal APA 7 prose, with `[@ITEMKEY]` citations, and checking them. |
 | organize-library | Sorting the library into collections: a proposed plan first, then filing, moving, renaming. |
-| cite-and-export | Reference lists in a style, BibTeX/RIS, a Word version. |
+| cite-and-export | Reference lists in a style, BibTeX/RIS, the final text with APA citations, a Word version in APA format. |
 | update-template | Updating this folder to a newer version of the template. |
 
 ## 2. The Zotero helper

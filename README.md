@@ -13,7 +13,7 @@ Works on **Windows** and **Mac**, with nothing else to install.
 | Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
 | Sort your library: put papers into collections, move them between collections, create, rename and rearrange collections, set reading status | Search Web of Science, Scopus or other subscription databases |
 | Find your PDFs, download legal open-access copies, read them, and read your own highlights and notes from Zotero | See your Zotero key |
-| Write notes and a synthesis, check every citation (and whether any cited paper was retracted), make reference lists in any style | Guarantee a complete systematic search on its own |
+| Write reading notes; if you ask, write a literature review in formal academic prose with APA citations, check every citation (and whether any cited paper was retracted), make reference lists in any style | Guarantee a complete systematic search on its own |
 | Fill a data extraction form for each paper and make the table of studies (a CSV for Excel); draw the PRISMA flow diagram from your counts and check that they add up | Screen or extract data for you without your checking: it is a first pass |
 
 ## Set up
@@ -44,7 +44,8 @@ Works on **Windows** and **Mac**, with nothing else to install.
 
 **5. Start**
 - In VS Code, open the Claude panel and type: **Start a literature review with me.**
-- Claude will interview you, fill in `notes/00_project_brief.md`, and go from there.
+- Claude asks for your research question or the topic you are reading on, notes it in `notes/00_project_brief.md`, and offers a first step. Nothing else is needed.
+- Claude works as your assistant for finding and organising literature. It writes a review only if you ask, and then in formal academic prose with APA citations.
 
 ## Using it
 

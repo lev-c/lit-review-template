@@ -1,19 +1,18 @@
 # Project brief
 
-*Blank template. Claude fills this in with you at the start (the start-review skill). Edit it any time.*
+*Claude fills this in with you at the start. Only the research question or topic is needed; the rest stays empty unless it becomes useful. Edit it any time.*
 
-- **Working title:**
-- **Research question(s):**
-- **Type of review:** (narrative / scoping / systematic; see the start-review skill for what each means here)
-- **Who will read the result (audience):**
-- **Scope: in:**
-- **Scope: out:**
-- **Source rules** (e.g. year cutoff, peer-reviewed only, languages, what counts as filling a gap):
-- **Inclusion and exclusion criteria** (scoping and systematic reviews):
-- **Where to search** (OpenAlex through Claude; databases you search yourself, e.g. Web of Science, Scopus, PsycINFO):
-- **Zotero library and collections to use:**
-- **What I already know / key papers I already have:**
-- **Deadline or format of the final product:**
+- **Research question or topic:**
+- **Zotero collection(s):**
+- **Papers or authors I rely on:**
+
+## If needed later
+- **Type of review** (only for a scoping or systematic review; see the start-review skill):
+- **Scope** (in / out):
+- **Source rules** (e.g. years, peer-reviewed only, languages):
+- **Inclusion and exclusion criteria:**
+- **Databases I search myself** (e.g. Web of Science, Scopus, PsycINFO):
+- **If Claude writes for me** (what, for whom, length):
 
 ## Data extraction form
 *(Scoping and systematic reviews: the facts to take from each included paper, one per line as "- Field: what to record". Claude sets this up with you; see the extract-data skill.)*
