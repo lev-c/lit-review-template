@@ -489,6 +489,18 @@ var ZoteroCore = (function () {
     io.out("Created " + made.key + "  " + name);
   }
 
+  // The entries of a formatted reference list from Zotero (HTML), as plain text with *italics*.
+  function bibEntries(html) {
+    var out = [];
+    str(html).split(/<div class="csl-entry"[^>]*>/).slice(1).forEach(function (part) {
+      var t = part.replace(/<\/?(i|em)>/g, "*").replace(/<\/?(b|strong)>/g, "**").replace(/<\/div>/g, " ").replace(/<[^>]+>/g, "");
+      t = htmlDecode(t).replace(/\s+/g, " ").trim();
+      if (t) out.push(t);
+    });
+    return out;
+  }
+  var STYLE_HELP = "Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association).";
+
   // Formatted references from Zotero's own citation styles (or BibTeX/RIS).
   function cmdCite(io, rest) {
     var lib = getLibrary(io), a = parseArgs(rest);
@@ -505,20 +517,64 @@ var ZoteroCore = (function () {
       var q = "/" + lib + "/items?itemKey=" + keys.slice(i, i + 50).join(",") +
         (format === "text" ? "&format=bib&style=" + enc(style) : "&format=" + format);
       var r = zotero(io, "GET", q, { raw: true, text: true });
-      if (r.status === 400 && format === "text") die("Zotero does not know the citation style \"" + style + "\". Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association).");
+      if (r.status === 400 && format === "text") die("Zotero does not know the citation style \"" + style + "\". " + STYLE_HELP);
       if (r.status >= 400) die("Zotero error " + r.status + ". " + explainStatus(r.status));
-      if (format === "text") {
-        str(r.data).split(/<div class="csl-entry"[^>]*>/).slice(1).forEach(function (part) {
-          var t = part.replace(/<\/?(i|em)>/g, "*").replace(/<\/?(b|strong)>/g, "**").replace(/<\/div>/g, " ").replace(/<[^>]+>/g, "");
-          t = htmlDecode(t).replace(/\s+/g, " ").trim();
-          if (t) lines.push(t);
-        });
-      } else if (str(r.data).trim()) blocks.push(str(r.data).replace(/\r\n/g, "\n").trim());
+      if (format === "text") lines = lines.concat(bibEntries(r.data));
+      else if (str(r.data).trim()) blocks.push(str(r.data).replace(/\r\n/g, "\n").trim());
     }
     if (format === "text") {
       if (keys.length > 50) lines.sort(ordinal);
       lines.forEach(function (l) { io.out(l); });
     } else io.out(blocks.join("\n\n"));
+  }
+
+  // A DOI as a web address (only the characters that would break a link are encoded).
+  function doiLink(doi) {
+    return "https://doi.org/" + doi.replace(/[%"#<>?{}|\\^`\[\] \t]/g, function (c) { return encodeURIComponent(c); });
+  }
+  // The items (in a collection, or the whole library) without a PDF in Zotero or in pdfs/, each with its full reference and a
+  // link to open in the browser (through the library's proxy if zotero.json has "proxy").
+  function cmdMissingPdfs(io, rest) {
+    var lib = getLibrary(io), a = parseArgs(rest), style = a.opts["--style"] || "apa";
+    var coll = a.opts["--collection"] ? resolveCollection(getCollections(io, lib), a.opts["--collection"]) : null;
+    var items = cachedItems(syncCache(io, lib)).filter(function (it) {
+      return it.itemType !== "note" && it.itemType !== "attachment" && (!coll || it.collections.indexOf(coll.key) >= 0);
+    });
+    var have = {};
+    getAll(io, lib, "/items?itemType=attachment").forEach(function (att) {
+      var d = att.data || {};
+      if (d.parentItem && d.contentType === "application/pdf" && d.linkMode !== "linked_url") have[d.parentItem] = true;
+    });
+    var local = io.listDir("pdfs") || [];
+    var missing = items.filter(function (it) {
+      return !own(have, it.key) && !local.some(function (f) { return f.indexOf(it.key + "_") === 0 || f === it.key + ".pdf"; });
+    });
+    var where = coll ? "in " + coll.data.name : "in the library";
+    if (!missing.length) { io.out("Every item " + where + " has a PDF (" + items.length + " items)."); return; }
+    var entries = [];
+    for (var i = 0; i < missing.length; i += 50) {
+      var keys = missing.slice(i, i + 50).map(function (it) { return it.key; });
+      var r = zotero(io, "GET", "/" + lib + "/items?itemKey=" + keys.join(",") + "&include=bib,data&style=" + enc(style), { raw: true });
+      if (r.status === 400) die("Zotero does not know the citation style \"" + style + "\". " + STYLE_HELP);
+      if (r.status >= 400) die("Zotero error " + r.status + ". " + explainStatus(r.status));
+      (r.data || []).forEach(function (x) {
+        var d = x.data || {};
+        entries.push({ key: x.key, cite: bibEntries(x.bib)[0] || stop(str(d.title)), doi: str(d.DOI).trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:)/i, ""), url: str(d.url).trim() });
+      });
+    }
+    entries.sort(function (x, y) { return ordinal(x.cite, y.cite) || ordinal(x.key, y.key); });
+    var proxy = str(config(io).proxy).trim();
+    io.out(missing.length + " of " + items.length + " items " + where + " have no PDF:");
+    entries.forEach(function (e) {
+      io.out("");
+      io.out(e.key + "  " + e.cite);
+      if (e.doi) io.out("          " + proxy + doiLink(e.doi));
+      else if (e.url) io.out("          " + proxy + e.url);
+      else io.out("          (no DOI or web address: search for the title in your library's catalogue)");
+    });
+    io.out("");
+    io.out("To add a PDF: open the link (on campus, or signed in to your library), download the PDF, and drag it onto the item in Zotero.");
+    io.out("Or save it in pdfs/ named KEY_Author.pdf (for example " + entries[0].key + "_Author.pdf).");
   }
 
   // Checks the [@ITEMKEY] citations in a note: every source must be in the library, and read in full.
@@ -673,6 +729,8 @@ var ZoteroCore = (function () {
       "                              list items",
       "  has DOI-or-title [...]      say which papers are already in the library",
       "  pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage",
+      "  missing-pdfs [--collection C] [--style apa]",
+      "                              items without a PDF: full reference and a link to download it",
       "  cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]",
       "                              formatted references, made by Zotero",
       "  check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?",
@@ -742,7 +800,7 @@ var ZoteroCore = (function () {
     var idx = /^\s*\d+\s*$/.test(str(pick)) ? parseInt(pick, 10) : 0;
     if (idx < 1 || idx > libs.length) die("Please run setup again and type one of the numbers shown.");
     var chosen = libs[idx - 1], old = io.readConfig() || {}, cfg = { library: chosen.path, name: chosen.name, write: chosen.write };
-    if (old.zoteroDataDir) cfg.zoteroDataDir = old.zoteroDataDir;
+    ["zoteroDataDir", "proxy"].forEach(function (k) { if (old[k]) cfg[k] = old[k]; });   // the user's own settings stay
     io.writeConfig(cfg);
     var r = zotero(io, "GET", "/" + chosen.path + "/items/top?limit=1");
     io.out("");
@@ -762,6 +820,7 @@ var ZoteroCore = (function () {
       case "status": return cmdStatus(io, rest);
       case "new-collection": return cmdNewCollection(io, rest);
       case "cite": return cmdCite(io, rest);
+      case "missing-pdfs": return cmdMissingPdfs(io, rest);
       case "check": return cmdCheck(io, rest);
       case "pdf": return cmdPdf(io, rest);
       case "fetch-oa": return cmdFetchOa(io, rest);

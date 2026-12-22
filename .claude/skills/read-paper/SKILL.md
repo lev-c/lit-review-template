@@ -12,7 +12,13 @@ description: Find a paper's PDF, read it in full, write a structured note for it
 - `IN PROJECT` (in `pdfs/`) or `IN ZOTERO` (with a path in Zotero's storage folder): read it from that path.
 - `NOT SYNCED`: Zotero has a PDF, but not on this computer yet. Ask the user to open Zotero and let it sync, then try again. If they say it is there, their Zotero data folder may be elsewhere: ask them to look in Zotero (Settings, Advanced, Files and Folders, "Data Directory Location") and add `"zoteroDataDir": "THAT/FOLDER"` to `zotero.json` (forward slashes).
 - `NO PDF`: try `zotero fetch-oa ITEMKEY ...`. It downloads only legal open-access copies (found by OpenAlex) into `pdfs/`, named `KEY_AuthorYear.pdf`, and checks that each really is a PDF.
-- Still nothing (paywalled): the user downloads it through their library into `pdfs/`, named `KEY_AuthorYear.pdf` if they can. Never ask for their university login. Set the status `to-pull` and list it under "Waiting on you" in `notes/STATUS.md`.
+- Still nothing (paywalled): the user downloads it with their institution's access. Never ask for their university login. Give them the reference and link (below), and list it under "Waiting on you" in `notes/STATUS.md`. Offer to set the status `to-pull`; do it only if they agree.
+
+## Many papers without PDFs: `missing-pdfs`
+`zotero missing-pdfs --collection "NAME"` (or without `--collection`: the whole library) lists every item that has no PDF in Zotero or in `pdfs/`, each with its full reference (`--style` as in `cite`) and a link (its DOI, or its web address).
+- Give the user the list with the links clickable. If they want it kept, save it as `notes/to_download.md`, one checklist line per paper (`- [ ] reference  link`).
+- How to add each PDF: open the link on campus or signed in to the library, download the PDF, and drag it onto the item in Zotero (it becomes that item's attachment and syncs). Or save it in `pdfs/` as `KEY_Author.pdf`. Afterwards run `missing-pdfs` or `pdf` again to see what is still missing.
+- **Off campus:** if the user's library has a proxy address (EZproxy or similar, often called "off-campus access"), the links can open through it. Ask the user for the address from their library's website; never guess it. It must be a prefix that goes in front of a web address, such as `https://proxy.example.edu/login?url=`. Add it to `zotero.json` as `"proxy": "..."`, run `missing-pdfs` again, and ask the user to try one link. If their library uses a different kind of address (for example `doi-org.proxy.example.edu`), say that this is not supported and leave the links plain.
 
 Reading a PDF: use the Read tool with page ranges for long papers. If the text cannot be read (a scan without text), say so.
 

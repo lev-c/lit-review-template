@@ -667,6 +667,19 @@ function Cmd-NewCollection {
     Say "Created $($made.key)  $name"
 }
 
+# The entries of a formatted reference list from Zotero (HTML), as plain text with *italics*.
+function Bib-Entries($Html) {
+    $out = New-Object Collections.Generic.List[string]
+    $parts = [regex]::Split([string]$Html, '<div class="csl-entry"[^>]*>')
+    for ($j = 1; $j -lt $parts.Count; $j++) {
+        $t = $parts[$j] -replace '</?(i|em)>', '*' -replace '</?(b|strong)>', '**' -replace '</div>', ' ' -replace '<[^>]+>', ''
+        $t = ([Net.WebUtility]::HtmlDecode($t) -replace '\s+', ' ').Trim()
+        if ($t) { $out.Add($t) }
+    }
+    return ,$out.ToArray()
+}
+$StyleHelp = 'Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association).'
+
 # Formatted references from Zotero's own citation styles (or BibTeX/RIS).
 function Cmd-Cite {
     $lib = Get-Library; $a = Parse-Args $Rest
@@ -691,18 +704,73 @@ function Cmd-Cite {
         if ($r.Status -eq 400 -and $format -ceq 'text') { Die "Zotero does not know the citation style `"$style`". Use a style ID from https://www.zotero.org/styles (for example apa, chicago-author-date, modern-language-association)." }
         if ($r.Status -ge 400) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
         if ($format -ceq 'text') {
-            $parts = [regex]::Split([string]$r.Data, '<div class="csl-entry"[^>]*>')
-            for ($j = 1; $j -lt $parts.Count; $j++) {
-                $t = $parts[$j] -replace '</?(i|em)>', '*' -replace '</?(b|strong)>', '**' -replace '</div>', ' ' -replace '<[^>]+>', ''
-                $t = ([Net.WebUtility]::HtmlDecode($t) -replace '\s+', ' ').Trim()
-                if ($t) { $lines.Add($t) }
-            }
+            foreach ($t in (Bib-Entries $r.Data)) { $lines.Add($t) }
         } elseif (([string]$r.Data).Trim()) { $blocks.Add((([string]$r.Data) -replace "`r`n", "`n").Trim()) }
     }
     if ($format -ceq 'text') {
         $out = if ($keys.Count -gt 50) { Sort-Ordinal $lines.ToArray() } else { $lines.ToArray() }
         foreach ($l in $out) { Say $l }
     } else { Say ($blocks.ToArray() -join "`n`n") }
+}
+
+# A DOI as a web address (only the characters that would break a link are encoded).
+function Doi-Link([string]$Doi) {
+    $sb = New-Object Text.StringBuilder
+    foreach ($c in $Doi.ToCharArray()) {
+        if (('%"#<>?{}|\^`[] ' + "`t").IndexOf($c) -ge 0) { [void]$sb.Append([uri]::EscapeDataString([string]$c)) } else { [void]$sb.Append($c) }
+    }
+    return 'https://doi.org/' + $sb.ToString()
+}
+# The items (in a collection, or the whole library) without a PDF in Zotero or in pdfs/, each with its full reference and a
+# link to open in the browser (through the library's proxy if zotero.json has "proxy").
+function Cmd-MissingPdfs {
+    $lib = Get-Library; $a = Parse-Args $Rest
+    $style = if ($a.Opts['--style']) { $a.Opts['--style'] } else { 'apa' }
+    $coll = if ($a.Opts['--collection']) { Resolve-Collection (Get-Collections $lib) $a.Opts['--collection'] } else { $null }
+    $items = @((Sorted-Items (Sync-Cache $lib)) | Where-Object {
+        $_.itemType -cne 'note' -and $_.itemType -cne 'attachment' -and (-not $coll -or (@($_.collections) -ccontains [string]$coll.key)) })
+    $have = @{}
+    foreach ($att in (Get-All $lib '/items?itemType=attachment')) {
+        $d = $att.data
+        if ($d.parentItem -and $d.contentType -ceq 'application/pdf' -and $d.linkMode -cne 'linked_url') { $have[[string]$d.parentItem] = $true }
+    }
+    $pdfDir = In-Project 'pdfs'
+    $local = if (Test-Path -LiteralPath $pdfDir) { @(Get-ChildItem -LiteralPath $pdfDir -Force | ForEach-Object { $_.Name }) } else { @() }
+    $missing = @($items | Where-Object {
+        $k = [string]$_.key
+        -not $have.ContainsKey($k) -and -not (@($local | Where-Object { $_.StartsWith($k + '_', [StringComparison]::Ordinal) -or $_ -ceq "$k.pdf" }).Count)
+    })
+    $where = if ($coll) { "in $($coll.data.name)" } else { 'in the library' }
+    if ($missing.Count -eq 0) { Say "Every item $where has a PDF ($($items.Count) items)."; return }
+    $entries = @()
+    for ($i = 0; $i -lt $missing.Count; $i += 50) {
+        $keys = @($missing[$i..([Math]::Min($i + 50, $missing.Count) - 1)] | ForEach-Object { [string]$_.key }) -join ','
+        $r = Invoke-Zotero GET "/$lib/items?itemKey=$keys&include=bib,data&style=$(Enc $style)" -Raw
+        if ($r.Status -eq 400) { Die "Zotero does not know the citation style `"$style`". $StyleHelp" }
+        if ($r.Status -ge 400) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
+        foreach ($x in @($r.Data | Where-Object { $null -ne $_ })) {
+            $cite = @(Bib-Entries $x.bib)
+            $c = if ($cite.Count) { $cite[0] } else { Stop-Text ([string]$x.data.title) }
+            $entries += [pscustomobject]@{ Key = [string]$x.key; Cite = $c
+                Doi = (([string]$x.data.DOI).Trim() -replace '^(https?://(dx\.)?doi\.org/|doi:)', ''); Url = ([string]$x.data.url).Trim() }
+        }
+    }
+    $sortKeys = [string[]]@($entries | ForEach-Object { $_.Cite + [char]0 + $_.Key })
+    $arr = [object[]]$entries
+    if ($arr.Count -gt 1) { [Array]::Sort([Array]$sortKeys, [Array]$arr, [Collections.IComparer][StringComparer]::Ordinal) }
+    $cfg = Read-Config
+    $proxy = if ($cfg -and $cfg.proxy) { ([string]$cfg.proxy).Trim() } else { '' }
+    Say "$($missing.Count) of $($items.Count) items $where have no PDF:"
+    foreach ($e in $arr) {
+        Say ''
+        Say "$($e.Key)  $($e.Cite)"
+        if ($e.Doi) { Say ('          ' + $proxy + (Doi-Link $e.Doi)) }
+        elseif ($e.Url) { Say ('          ' + $proxy + $e.Url) }
+        else { Say '          (no DOI or web address: search for the title in your library''s catalogue)' }
+    }
+    Say ''
+    Say 'To add a PDF: open the link (on campus, or signed in to your library), download the PDF, and drag it onto the item in Zotero.'
+    Say "Or save it in pdfs/ named KEY_Author.pdf (for example $($arr[0].Key)_Author.pdf)."
 }
 
 # Checks the [@ITEMKEY] citations in a note: every source must be in the library, and read in full.
@@ -961,7 +1029,7 @@ function Cmd-Setup {
     if ($oaKey) { Save-Key $OaKeyFile $oaKey }
     $old = Read-Config
     $cfg = [ordered]@{ library = $chosen.Path; name = $chosen.Name; write = [bool]$chosen.Write }
-    if ($old -and $old.zoteroDataDir) { $cfg.zoteroDataDir = [string]$old.zoteroDataDir }
+    foreach ($k in @('zoteroDataDir', 'proxy')) { if ($old -and $old.$k) { $cfg[$k] = [string]$old.$k } }   # the user's own settings stay
     Write-TextFile $ProjCfg ((ConvertTo-Json -InputObject $cfg) + "`n")
 
     $r = Invoke-Zotero GET "/$($chosen.Path)/items/top?limit=1"
@@ -986,6 +1054,8 @@ Your library (read only):
                               list items
   has DOI-or-title [...]      say which papers are already in the library
   pdf ITEMKEY [...]           where each item's PDF is: in pdfs/ or in Zotero's storage
+  missing-pdfs [--collection C] [--style apa]
+                              items without a PDF: full reference and a link to download it
   cite ITEMKEY [...] | --collection C  [--style apa] [--format text|bibtex|ris]
                               formatted references, made by Zotero
   check FILE                  check the [@ITEMKEY] citations in a note: in the library? read in full?
@@ -1026,6 +1096,7 @@ switch ($Command) {
     'status'         { Cmd-Status }
     'new-collection' { Cmd-NewCollection }
     'cite'           { Cmd-Cite }
+    'missing-pdfs'   { Cmd-MissingPdfs }
     'check'          { Cmd-Check }
     'pdf'            { Cmd-Pdf }
     'fetch-oa'       { Cmd-FetchOa }

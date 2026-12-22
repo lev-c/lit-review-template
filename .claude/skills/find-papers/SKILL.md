@@ -33,12 +33,15 @@ Searches the user runs in other databases go in the same table (they export the 
 - **Never fabricate.** OpenAlex and Crossref records are what exists; do not "complete" a citation from memory. If a paper the user mentions cannot be found, say so.
 - Works without a DOI (`openalex:W...`): `add-doi` cannot add them. Give the user the details to add by hand in Zotero, or look for a DOI on the publisher's page.
 
-## Add (only with the user's approval)
+## Paywalled papers
+Search results without ", open access" are probably paywalled. Do **not** add them to Zotero unless the user asks. List them in the candidates file and in chat with the full details and a clickable DOI link (`https://doi.org/DOI`), so the user can open them with their institution's access and decide.
+
+## Add (only when the user asks, and with their approval of the preview)
 1. `zotero add-doi DOI [DOI ...] --collection "NAME"`: a preview. It skips papers already in the library (by DOI or identical title) and says how to file them instead.
 2. Show the preview; compare it with what the user expects (title, authors, year, journal).
 3. After a clear yes: the same command with `--yes`. Then `zotero has` to confirm.
 4. Papers already in the library but not in the collection: `zotero file ITEMKEY ... --collection "NAME"` (preview, then `--yes`).
-5. New papers have no reading status yet. Mark them `to-pull` when the PDF still has to be found: `zotero status to-pull KEY ... --yes` (after the user's yes).
+5. New papers have no reading status yet. Offer to mark those without a PDF `to-pull` (`zotero status to-pull KEY ...`, preview, then `--yes`); `zotero missing-pdfs --collection "NAME"` later lists them with links for downloading.
 
 If the key is read-only, the preview says so and lists the DOIs for Zotero's magic wand (Add Item by Identifier): give the user that list.
 

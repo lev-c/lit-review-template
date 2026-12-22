@@ -73,6 +73,14 @@
       "Bash(./zotero.sh tag *)",
       "Bash(./zotero.sh status *)",
       "Bash(./zotero.sh new-collection *)",
+      "Bash(./zotero.cmd missing-pdfs)",
+      "Bash(./zotero.cmd missing-pdfs *)",
+      "PowerShell(.\\zotero.cmd missing-pdfs)",
+      "PowerShell(.\\zotero.cmd missing-pdfs *)",
+      "PowerShell(./zotero.cmd missing-pdfs)",
+      "PowerShell(./zotero.cmd missing-pdfs *)",
+      "Bash(./zotero.sh missing-pdfs)",
+      "Bash(./zotero.sh missing-pdfs *)",
       "Read(~/Zotero/storage/**)"
     ],
     "ask": [

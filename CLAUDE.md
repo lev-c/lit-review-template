@@ -29,7 +29,7 @@ In the skills, `zotero <command>` means whichever of these exists. `zotero help`
 | `test`, `collections`, `list [--collection C] [--tag T]` | `add-doi DOI ... [--collection C]`: new papers, checked on Crossref |
 | `has DOI-or-title ...`: already in the library? | `file KEY ... --collection C`: papers already in the library into a collection |
 | `search WORDS ...`, `cited-by DOI`, `references DOI` (OpenAlex) | `tag KEY tag ...`: add tags (never removes) |
-| `pdf KEY ...`: where the PDF is | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
+| `pdf KEY ...`: where the PDF is; `missing-pdfs [--collection C]`: items without one, with reference and link | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
 | `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `new-collection NAME [--parent C]` |
 | `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | |
 | `check FILE`: the `[@ITEMKEY]` citations in a note | |
@@ -55,7 +55,9 @@ The helper keeps a local index of the library in `.zotero-cache.json` (updated o
   - `abstract-only` = only the abstract or publisher page was seen.
   - `to-pull` = the PDF still has to be obtained.
 - **Never summarise a paper from its abstract as if it had been read.** Say so and use `abstract-only`.
-- **Paywalled papers:** you cannot open them and must never ask for the user's university login. `fetch-oa` finds legal open-access copies only. Otherwise the user downloads the PDF into `pdfs/`; then you read it.
+- **Paywalled papers:** you cannot open them and must never ask for the user's university login. `fetch-oa` finds legal open-access copies only.
+  - Papers you **find** that are paywalled: list them (full reference and DOI link) and **do not add them to Zotero unless the user asks**.
+  - Papers **in the library** without a PDF: `missing-pdfs` gives each one's full reference and a link to open in the browser. The user downloads the PDF with their institution's access and attaches it in Zotero (or saves it in `pdfs/`); then you read it.
 - **Cite as `[@ITEMKEY]`** in every note and draft, and run `check FILE` before calling a draft done.
 - **Source rules** and inclusion criteria come from the brief. Follow them exactly; propose changes instead of bending them.
 - Give each claim with its evidence and what it means for the question.

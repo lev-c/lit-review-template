@@ -62,13 +62,15 @@ An example session:
 Other things to try:
 - *"Which of these papers are already in my library? [paste DOIs or titles]"*
 - *"What does Lindroth (2019) cite, and who cites it?"*
-- *"Where are the PDFs for my 'to-pull' papers?"*
+- *"Which papers in my Hope collection have no PDF yet? Give me the links."*
 - *"Make a BibTeX file of my Hope collection."*
 - *"Where were we?"* (Claude keeps `notes/STATUS.md` up to date at the end of each session.)
 
 **You'll see a permission prompt before Claude changes anything in Zotero.** Read the preview first. Claude never deletes.
 
-**Paywalled papers:** Claude adds the citation and marks it `to-pull`. Download the PDF through your library into the `pdfs` folder and ask Claude to read it. Never give Claude your university login.
+**Paywalled papers:** Claude can't open them. When it finds one, it lists it with its DOI link and adds it to Zotero only if you ask. For papers already in your library, ask *"Which papers in my Hope collection have no PDF?"*: Claude lists each one with its full reference and a link. Open the link (on campus, or signed in to your library), download the PDF, and drag it onto the item in Zotero (or save it in the `pdfs` folder). Then ask Claude to read it. Never give Claude your university login.
+
+*Off campus?* If your library has a proxy address (often called "off-campus access"; it looks like `https://proxy.youruniversity.edu/login?url=`), give it to Claude once and the links will open through it.
 
 **Your notes stay private.** `notes/`, `pdfs/` and your settings are excluded from git, so they are not published if you put this folder on GitHub (only the blank brief and status templates are). Back them up yourself (for example in a cloud folder).
 
