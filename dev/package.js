@@ -11,7 +11,8 @@ const OUT = path.join(__dirname, "dist");
 const TOP = "lit-review-template"; // folder name inside the zip
 
 const WINDOWS_ONLY = ["zotero.cmd", "setup-windows.bat", "tools/zotero.ps1"];
-const MAC_ONLY = ["zotero.sh", "setup-mac.command", "tools/zotero-mac.js", "tools/zotero-core.js"];
+// zotero.sh is in both: on Windows it is the entry for Git Bash (see the file).
+const MAC_ONLY = ["setup-mac.command", "tools/zotero-mac.js", "tools/zotero-core.js"];
 const EXECUTABLE = ["zotero.sh", "setup-mac.command"];
 const NEVER = (rel) => rel === ".git" || rel.startsWith(".git/") || rel === "dev" || rel.startsWith("dev/") || rel === ".github" || rel.startsWith(".github/") || rel === "zotero.json" || rel === ".zotero-cache.json" || rel === ".claude/settings.local.json" ||
   (rel.startsWith("notes/") && rel !== "notes/00_project_brief.md" && rel !== "notes/STATUS.md") || (rel.startsWith("pdfs/") && rel !== "pdfs/.gitkeep") ||

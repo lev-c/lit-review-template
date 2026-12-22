@@ -1,5 +1,18 @@
 # Changelog: literature-review template
 
+## 2026-12-22 (Windows: awkward names)
+- `.\zotero.cmd` goes through cmd.exe, which cuts an argument at `& | < > ^` when it has no spaces (`R&D` ran "D" as a command),
+  expands `%NAME%`, and (from PowerShell 5.1) loses `"` inside arguments; Git Bash also rewrote path-like arguments (`/Methods`). None
+  of this can be fixed inside a .cmd file. `zotero.sh` is now POSIX sh and is in both downloads: on Windows (Git Bash) it starts
+  `powershell.exe -File tools\zotero.ps1` directly, with `MSYS_NO_PATHCONV=1` and `MSYS2_ARG_CONV_EXCL='*'`, and every argument
+  arrives as typed (only a trailing double backslash loses one). Help then says `./zotero.sh` (`ZOTERO_VIA`). A root `zotero.ps1` run
+  in-process was rejected: PowerShell turns `007`, `1e3`, `234567KB` (a valid item key) into numbers and `A,B` into a list.
+- `--collection`, `--parent`, `--from`, `--to`: when no name matches exactly (ignoring case), names are compared without accents,
+  punctuation or spacing (as titles are), so curly and straight apostrophes, double spaces and `R D` for `R&D` all match; several
+  matches stop with "Several collections match ...". Fixed on the way: PowerShell 5.1 has no `.Count` on a single object.
+- CLAUDE.md: prefer `./zotero.sh` on Windows; the PowerShell rules (no `& | < > ^ % "`, collections by key, straight quotes; what the
+  "is not recognized" error means). Skills point to it. New `dev/test-wrappers.js` (also in the Windows CI job); 1 new scenario (49).
+
 ## 2026-12-22 (data extraction, what's new, PRISMA diagram)
 - New command `extraction-table` in both helpers (no Zotero needed): reads the brief's "## Data extraction form" bullets (field names,
   in order) and each `notes/papers/*.md` "## Data extraction" section ("- Field: value"; indented lines continue a value; a repeated field

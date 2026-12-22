@@ -27,6 +27,7 @@ You need: a Mac, VS Code with Claude Code, a Zotero account, and a **test** Zote
 ## B. The helper in a terminal (VS Code: open the folder, Terminal -> New Terminal)
 | # | Command | Expected | Result |
 |---|---|---|---|
+| B0 | `head -1 zotero.sh` | `#!/bin/sh` (zotero.sh is now a plain sh script; B1 onwards check it still works) | |
 | B1 | `./zotero.sh help` | The command list, starting "Commands (run as  ./zotero.sh <command>)" | |
 | B2 | `./zotero.sh test` | "OK (HTTP 200). Library ... has N top-level items." Did macOS ask for a Keychain password? (it should not) | |
 | B3 | `./zotero.sh collections` | Your collections with keys | |

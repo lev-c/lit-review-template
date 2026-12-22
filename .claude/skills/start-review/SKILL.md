@@ -6,7 +6,7 @@ description: Start a new literature review in this folder - check the Zotero con
 # Start a review
 
 ## 1. Check the connection
-Run `zotero test` (Windows `.\zotero.cmd test`, Mac `./zotero.sh test`).
+Run `zotero test` (`./zotero.sh test` on a Mac, and on Windows in Git Bash; `.\zotero.cmd test` in Windows PowerShell).
 - "No Zotero key" or "No library chosen": ask the user to double-click `setup-windows.bat` (Windows) or `setup-mac.command` (Mac; first time: right-click, Open), then test again.
 - Run `zotero collections` and keep the list for the interview.
 

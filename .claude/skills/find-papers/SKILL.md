@@ -5,7 +5,7 @@ description: Search for papers with OpenAlex, follow citations from key papers, 
 
 # Find papers
 
-`zotero` below means `.\zotero.cmd` (Windows) or `./zotero.sh` (Mac).
+`zotero` below means `./zotero.sh` (Mac; Windows in Git Bash) or `.\zotero.cmd` (Windows PowerShell; see CLAUDE.md for which characters to avoid there).
 
 ## Search (OpenAlex, free, read only)
 - `zotero search WORDS [--from YEAR] [--to YEAR] [--type article|book|book-chapter|preprint|review] [--sort relevance|cited|newest] [--limit N]`

@@ -20,11 +20,15 @@ If the brief is still the blank template, use the **start-review** skill before 
 
 ## 2. The Zotero helper
 
-The literature lives in the user's own Zotero library. Use the helper for this computer, from the project root (both have the same commands and messages; a download contains only one):
-- **Windows:** `.\zotero.cmd <command>` (PowerShell), or `./zotero.cmd <command>` in Git Bash.
+The literature lives in the user's own Zotero library. Use the helper from the project root (the Windows and Mac helpers have the same commands and messages):
 - **Mac:** `./zotero.sh <command>`.
+- **Windows, in Git Bash (the Bash tool): `./zotero.sh <command>`.** Prefer this on Windows: every argument in single quotes reaches the helper exactly as written.
+- **Windows, in PowerShell:** `.\zotero.cmd <command>`. It goes through cmd.exe, so:
+  - Never put `& | < > ^ %` or `"` in an argument: `R&D` makes cmd.exe run "D" as a command. Refer to collections by their key (from `collections`); leave such characters out of search words and titles (`search` and `has` ignore punctuation); a new collection name with them is made in Git Bash, or by the user in Zotero.
+  - Write curly quotes (’ “) as straight ones or leave them out: PowerShell ends a '...' string at ’.
+  - If you see "... is not recognized as an internal or external command", an argument was cut at one of these characters: run it again as above. Never run `tools\zotero.ps1` instead.
 
-In the skills, `zotero <command>` means whichever of these exists. `zotero help` lists every command. `--collection` and `--parent` take a collection's key or its name.
+In the skills, `zotero <command>` means the right one of these. `zotero help` lists every command. `--collection` and `--parent` take a collection's key or its name; a name matches without regard to case, and when no name matches exactly, also without regard to accents, punctuation and spacing (so "Hopes politics" finds "Hope’s politics"; the preview shows the real name).
 
 | Reads (no approval needed) | Writes (preview first; only with `--yes`) |
 |---|---|

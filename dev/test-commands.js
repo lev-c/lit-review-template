@@ -494,6 +494,14 @@ scenario("cited-by and references", {}, [["cited-by", "https://doi.org/10.5555/S
     '| DATE | OpenAlex references | doi:10.5555/norefs "A paper without references" |  | 0 | 0 |', ""]);
 });
 
+scenario("collection names, loosely", {}, [["list", "--collection", "  HOPE "], ["list", "--collection", "skepticism!"], ["list", "--collection", "Méthods"],
+  ["list", "--collection", "Notes!"], ["list", "--collection", "Hop"], ["list", "--collection", "--"]], (r) => {
+  assert.ok(r[0].out.includes(K(1)) && r[1].code === 0 && r[2].code === 0, r.map((x) => x.err).join(""));
+  assert.strictEqual(r[3].err, 'Several collections match "Notes!": COLLD (Notes), COLLE (Notes). Use the key.\n');
+  assert.strictEqual(r[4].err, 'No collection with the key or name "Hop" in this library. Run: collections\n');
+  assert.strictEqual(r[5].err, 'No collection with the key or name "--" in this library. Run: collections\n', "punctuation alone matches nothing");
+});
+
 // The files a command writes must be the same, byte for byte, from every helper.
 const sameFile = (roots, rel) => { const all = roots.map((r) => fs.readFileSync(path.join(r, rel))); all.forEach((b, i) => assert.ok(b.equals(all[0]), rel + " differs in " + roots[i])); return all[0].toString("utf8"); };
 const LOG_HEAD = "# Searches\n\nEvery OpenAlex search.\n\n| Date | Source | Query (as sent) | Filters | Results | Shown |\n|---|---|---|---|---|---|\n";
@@ -625,7 +633,7 @@ try {
         sc.steps.forEach((args, i) => {
           const m = results.mac[i], p = results[OTHER][i];
           const label = `step ${i + 1} (${args.join(" ")})`;
-          assert.strictEqual(normPort(normPs(p.out)), normPort(m.out), `${label}: stdout differs ${order}`);
+          assert.strictEqual(normPort(normPs(p.out)), normPort(m.out), `${label}: stdout differs ${order}` + (p.err !== m.err ? `; stderr: ${JSON.stringify(p.err)} / ${JSON.stringify(m.err)}` : ""));
           assert.strictEqual(normPort(normPs(p.err)), normPort(m.err), `${label}: stderr differs ${order}`);
           assert.strictEqual(p.code, m.code, `${label}: exit code differs`);
         });

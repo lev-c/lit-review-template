@@ -5,7 +5,7 @@ description: Find a paper's PDF, read it in full, write a structured note for it
 
 # Read a paper
 
-`zotero` below means `.\zotero.cmd` (Windows) or `./zotero.sh` (Mac).
+`zotero` below means `./zotero.sh` (Mac; Windows in Git Bash) or `.\zotero.cmd` (Windows PowerShell; see CLAUDE.md for which characters to avoid there).
 
 ## 1. Find the PDF
 `zotero pdf ITEMKEY ...` says, for each item:

@@ -376,6 +376,11 @@ function Resolve-Collection($Cols, [string]$Value) {
     $byName = @($Cols | Where-Object { ([string]$_.data.name).ToLowerInvariant() -ceq $Value.ToLowerInvariant() })
     if ($byName.Count -eq 1) { return $byName[0] }
     if ($byName.Count -gt 1) { Die ("Several collections are named `"$Value`": " + (@($byName | ForEach-Object { $_.key }) -join ', ') + '. Use the key.') }
+    # Then without case, accents, punctuation or spacing: "Hope's  politics" finds the name with a curly apostrophe, "R D" finds "R&D".
+    $loose = Norm-Title $Value
+    $near = @(if ($loose) { $Cols | Where-Object { (Norm-Title ([string]$_.data.name)) -ceq $loose } })
+    if ($near.Count -eq 1) { return $near[0] }
+    if ($near.Count -gt 1) { Die ("Several collections match `"$Value`": " + (@($near | ForEach-Object { [string]$_.key + ' (' + [string]$_.data.name + ')' }) -join ', ') + '. Use the key.') }
     Die "No collection with the key or name `"$Value`" in this library. Run: collections"
 }
 
@@ -1899,7 +1904,10 @@ Changing your library (preview first; writes only with --yes):
   move-collection C --parent C | --top [--yes]
                               rename a collection, or move it inside another or to the top
 There is no delete command.
-'@ -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Say $_ }
+'@ -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object {
+    # Started by zotero.sh (Git Bash): name that, the way Claude called it.
+    if ($env:ZOTERO_VIA -ceq 'zotero.sh') { Say $_.Replace('.\zotero.cmd', './zotero.sh') } else { Say $_ }
+}
 }
 
 $script:KeyFromEnv = [bool]$env:ZOTERO_API_KEY

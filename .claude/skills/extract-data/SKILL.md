@@ -5,7 +5,7 @@ description: Extract the same set of facts (design, sample, country, measures, f
 
 # Extract data
 
-`zotero` below means `.\zotero.cmd` (Windows) or `./zotero.sh` (Mac). The extraction lives in the paper notes; the table is made from them by the helper, so the two never disagree.
+`zotero` below means `./zotero.sh` (Mac; Windows in Git Bash) or `.\zotero.cmd` (Windows PowerShell; see CLAUDE.md for which characters to avoid there). The extraction lives in the paper notes; the table is made from them by the helper, so the two never disagree.
 
 ## 1. Agree the form (once, with the user)
 Propose the fields from the research question and the type of review. Typical fields: country or setting, design, sample (size and who), dates of data collection, measures or concepts, main findings, limitations. Keep it short: every field is read in every paper.

@@ -52,3 +52,5 @@ jobs:
         run: Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\Git\bin"
       - name: The Windows helper, compared with the stand-in
         run: node dev/test-commands.js
+      - name: The Windows entries (zotero.sh in Git Bash, zotero.cmd) pass awkward arguments through
+        run: node dev/test-wrappers.js

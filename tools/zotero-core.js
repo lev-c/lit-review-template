@@ -214,6 +214,10 @@ var ZoteroCore = (function () {
     var byName = cols.filter(function (c) { return str(c.data.name).toLowerCase() === str(value).toLowerCase(); });
     if (byName.length === 1) return byName[0];
     if (byName.length > 1) die("Several collections are named \"" + value + "\": " + byName.map(function (c) { return c.key; }).join(", ") + ". Use the key.");
+    // Then without case, accents, punctuation or spacing: "Hope's  politics" finds the name with a curly apostrophe, "R D" finds "R&D".
+    var loose = normTitle(value), near = loose ? cols.filter(function (c) { return normTitle(c.data.name) === loose; }) : [];
+    if (near.length === 1) return near[0];
+    if (near.length > 1) die("Several collections match \"" + value + "\": " + near.map(function (c) { return c.key + " (" + str(c.data.name) + ")"; }).join(", ") + ". Use the key.");
     die("No collection with the key or name \"" + value + "\" in this library. Run: collections");
   }
 
