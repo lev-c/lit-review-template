@@ -3,12 +3,14 @@
 //   node mock-server.js <port file> <request log file> <zotero data folder>
 // Zotero accepts only the key "FAKE-KEY-123". OpenAlex accepts an optional "Authorization: Bearer FAKE-OA-KEY".
 // The Zotero data folder gets storage/<attachment key>/<file>.pdf for the attachments that are "on this computer".
+const crypto = require("crypto");
 const http = require("http"), fs = require("fs"), path = require("path");
 const [portFile, logFile, dataDir] = process.argv.slice(2);
 const KEY = "FAKE-KEY-123";
 const ALPHA = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 const keyFor = (prefix, n) => { let s = ""; for (let i = 0; i < 4; i++) { s = ALPHA[n % 33] + s; n = Math.floor(n / 33); } return prefix + s; };
 const K = (n) => keyFor("PAPR", n);          // item keys: PAPR2223, PAPR2224, ...
+const PREFIX = "--mock\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n", SUFFIX = "\r\n--mock--", UPLOAD_TYPE = "multipart/form-data; boundary=mock";
 let port = 0, state, rate429 = 0, stale = null, oa429 = false;
 
 function fresh() {
@@ -60,7 +62,7 @@ function fresh() {
     { key: "COLLD", version: 1, meta: { numItems: 0 }, data: { name: "Notes", parentCollection: false } },
     { key: "COLLE", version: 1, meta: { numItems: 0 }, data: { name: "Notes", parentCollection: "COLLA" } },
   ];
-  return { items, children, collections, newCount: 0, version: 1000 };
+  return { items, children, collections, newCount: 0, version: 1000, uploads: {}, storageFails: null, uploadStatus: 0 };
 }
 state = fresh();
 fs.mkdirSync(path.join(dataDir, "storage", "ATT22222"), { recursive: true });
@@ -116,9 +118,11 @@ function bib(items, style) {
 }
 
 http.createServer((req, res) => {
-  let body = "";
-  req.on("data", (c) => (body += c));
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
+    const rawBody = Buffer.concat(chunks), body = rawBody.toString("utf8");
+    const isJson = /json/.test(req.headers["content-type"] || "");
     const u = new URL(req.url, "http://x"), p = u.pathname, q = u.searchParams;
     const send = (status, data, headers = {}, type = "application/json") => {
       res.writeHead(status, { "Content-Type": type, ...headers });
@@ -126,11 +130,24 @@ http.createServer((req, res) => {
     };
     if (p === "/__stale") { stale = q.get("key"); return send(200, {}); }   // the next batch update of this object fails as changed
     if (p === "/__oa429") { oa429 = true; return send(200, {}); }   // OpenAlex refuses everything (allowance used up)
+    if (p === "/__upload") { state.uploadStatus = Number(q.get("status") || 0); state.storageFails = q.get("storageFails"); return send(200, {}); }   // refuse uploads (status), or one parent's file
     if (p === "/__reset") { state = fresh(); rate429 = 0; stale = null; oa429 = false; fs.writeFileSync(logFile, ""); return send(200, {}); }
     if (p === "/__rate429") { rate429 = Number(q.get("n")); return send(200, {}); }
     fs.appendFileSync(logFile, JSON.stringify({ method: req.method, path: req.url, key: req.headers["zotero-api-key"] || null, auth: req.headers.authorization || null,
       version: req.headers["zotero-api-version"] || null, ifVersion: req.headers["if-unmodified-since-version"] || null,
-      writeToken: req.headers["zotero-write-token"] || null, body: body ? JSON.parse(body) : null }) + "\n");
+      writeToken: req.headers["zotero-write-token"] || null, ifNoneMatch: req.headers["if-none-match"] || null, contentType: req.headers["content-type"] || null,
+      body: body ? (isJson ? JSON.parse(body) : body) : null }) + "\n");
+
+    // The storage that file uploads go to (not Zotero itself): the body must be prefix + the announced file + suffix.
+    if (p.startsWith("/storage/")) {
+      const up = state.uploads[p.slice("/storage/".length)];
+      if (!up || req.headers["zotero-api-key"] || up.key === state.storageFails) return send(403, "AccessDenied", {}, "text/plain");
+      const file = rawBody.subarray(PREFIX.length, rawBody.length - SUFFIX.length);
+      const whole = body.startsWith(PREFIX) && body.endsWith(SUFFIX) && String(file.length) === up.filesize && crypto.createHash("md5").update(file).digest("hex") === up.md5;
+      if (!whole || req.headers["content-type"] !== UPLOAD_TYPE) return send(400, "Bad upload", {}, "text/plain");
+      up.stored = true;
+      return send(201);
+    }
 
     if (p.startsWith("/files/")) {
       if (p === "/files/good.pdf") return send(200, "%PDF-1.5\nfake pdf\n", {}, "application/pdf");
@@ -178,6 +195,10 @@ http.createServer((req, res) => {
     if (rate429 > 0) { rate429--; return send(429, "Too many requests", { "Retry-After": "0" }, "text/plain"); }
     const page = (arr) => { const s = Number(q.get("start") || 0), l = Number(q.get("limit") || 25); send(200, arr.slice(s, s + l), { "Total-Results": String(arr.length) }); };
     const top = () => Object.values(state.items).filter((i) => !i.data.parentItem);
+    if (p === "/itemTypeFields") {
+      const common = ["title", "date", "DOI", "url", "abstractNote"], T = { journalArticle: [...common, "publicationTitle", "volume", "issue", "pages"], manuscript: [...common, "manuscriptType"], book: [...common, "publisher"] };
+      return T[q.get("itemType")] ? send(200, T[q.get("itemType")].map((field) => ({ field, localized: field }))) : send(400, "Invalid item type", {}, "text/plain");
+    }
     if (p === "/keys/current") return send(200, { userID: 777, access: { user: { library: true, write: true }, groups: { all: { library: true, write: false }, "43": { library: true, write: true } } } });
     if (p === "/users/777/groups") return send(200, [{ id: 42, data: { name: "Lab group" } }, { id: 43, data: { name: "Writing group" } }, { id: 44, data: { name: "Hidden group" } }]);
     if (/^\/groups\/(43|44)\/items\/top$/.test(p)) return p.includes("44") ? send(403, {}) : send(200, [], { "Total-Results": "7" });
@@ -236,10 +257,30 @@ http.createServer((req, res) => {
     }
     if (rest === "/items" && req.method === "POST") {
       const successful = {};
-      JSON.parse(body).forEach((b, i) => { const key = keyFor("NEWI", ++state.newCount); state.items[key] = { key, version: ++state.version, data: Object.assign({ key, tags: [], collections: [] }, b) }; successful[i] = { key }; });
+      JSON.parse(body).forEach((b, i) => { const key = keyFor("NEWI", ++state.newCount);
+        if (b.itemType === "attachment") { (state.children[b.parentItem] = state.children[b.parentItem] || []).push({ key, data: { ...b, md5: null } }); successful[i] = { key }; return; }
+        state.items[key] = { key, version: ++state.version, data: Object.assign({ key, tags: [], collections: [] }, b) }; successful[i] = { key }; });
       return send(200, { successful, success: {}, unchanged: {}, failed: {} });
     }
-    let m = rest.match(/^\/items\/(\w+)\/children$/);
+    let m = rest.match(/^\/items\/(\w+)\/file$/);
+    if (m && req.method === "POST") {   // file upload: ask for permission, then (after the storage) register
+      const att = Object.values(state.children).flat().find((c) => c.key === m[1]), f = Object.fromEntries(new URLSearchParams(body));
+      if (!att) return send(404, "Not found", {}, "text/plain");
+      if (req.headers["if-none-match"] !== "*") return send(428, "Precondition required", {}, "text/plain");
+      if (att.data.md5) return send(412, "File exists", {}, "text/plain");
+      if (f.upload) {
+        const up = state.uploads[f.upload];
+        if (!up || !up.stored) return send(400, "Not uploaded", {}, "text/plain");
+        att.data.md5 = up.md5;
+        return send(204);
+      }
+      if (state.uploadStatus) return send(state.uploadStatus, "Refused", {}, "text/plain");
+      if (!/^[0-9a-f]{32}$/.test(f.md5) || !/^\d+000$/.test(f.mtime) || f.filename !== att.data.filename) return send(400, "Bad request", {}, "text/plain");
+      if (att.data.parentItem === K(10)) { att.data.md5 = f.md5; return send(200, { exists: 1 }); }   // Zotero already has the same file
+      state.uploads["up-" + m[1]] = { ...f, key: att.data.parentItem };
+      return send(200, { url: "http://127.0.0.1:__PORT__/storage/up-" + m[1], contentType: UPLOAD_TYPE, prefix: PREFIX, suffix: SUFFIX, uploadKey: "up-" + m[1] });
+    }
+    m = rest.match(/^\/items\/(\w+)\/children$/);
     const isChild = (k) => Object.values(state.children).some((l) => l.some((c) => c.key === k));
     if (m) return state.items[m[1]] || isChild(m[1]) ? page(state.children[m[1]] || []) : send(404, "Not found", {}, "text/plain");
     m = rest.match(/^\/items\/(\w+)\/fulltext$/);

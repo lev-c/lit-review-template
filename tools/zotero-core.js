@@ -9,6 +9,8 @@
 //   http(method, url, { auth, headers, body }) -> { status, headers (lower-case names), text }   status 0 = no connection
 //        auth: "zotero" | "openalex" | null  (the layer adds the saved key; the key never passes through this file)
 //   download(url, relPath) -> { status, isPdf }   saves a file in the project; removes it again if it is not a PDF
+//   fileFacts(relPath) -> { size, md5, mtime, isPdf } | null   mtime: whole seconds, in milliseconds
+//   sendFile(url, contentType, prefix, relPath, suffix) -> status   POSTs prefix + file + suffix, WITHOUT any key; 0 = no connection
 //   out(line)                       print a line
 //   readConfig() / writeConfig(obj) this project's zotero.json
 //   readFile(relPath) -> text|null, writeFile(relPath, text)   files in the project folder
@@ -69,7 +71,8 @@ var ZoteroCore = (function () {
     return s;
   }
 
-  // Calls the Zotero API. opts: body, headers, raw (return errors instead of stopping), text (do not parse JSON).
+  // Calls the Zotero API. opts: body, form (already encoded form fields, instead of body), headers, raw (return errors instead of
+  // stopping), text (do not parse JSON).
   // Waits and retries (twice) when Zotero says there were too many requests.
   function zotero(io, method, path, opts) {
     opts = opts || {};
@@ -80,6 +83,9 @@ var ZoteroCore = (function () {
     if (body !== null) {
       headers["Content-Type"] = "application/json; charset=utf-8";
       if (opts.create) headers["Zotero-Write-Token"] = randomHex(32);   // creating only (updates carry versions instead)
+    } else if (opts.form) {
+      body = opts.form;
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
     }
     var r;
     for (var attempt = 0; ; attempt++) {
@@ -496,6 +502,80 @@ var ZoteroCore = (function () {
     var ok = Object.keys(r.data.successful || {}).length, failed = r.data.failed || {}, bad = Object.keys(failed).length;
     io.out("Written: " + ok + "; failed: " + bad);
     Object.keys(failed).forEach(function (k) { io.out("  failed: " + failed[k].message); });
+  }
+
+  // The web pages in a file: a line with the address, then indented "field: value" lines. Lines starting with # are comments.
+  function readWebFile(io, file) {
+    var text = io.readFile(file), pages = [], cur = null;
+    if (text === null) die("No file " + file + " in this project.");
+    text.split(/\r?\n/).forEach(function (line, n) {
+      if (!line.trim() || line.charAt(0) === "#") return;
+      var u = /^(https?:\/\/\S+)\s*$/.exec(line), f = /^\s+([a-z]+):\s*(\S.*)$/.exec(line);
+      if (u) { cur = { url: u[1], sets: [] }; pages.push(cur); }
+      else if (f && cur) cur.sets.push({ field: f[1], value: f[2].trim() });
+      else die("Line " + (n + 1) + " of " + file + " is not a web address or an indented \"field: value\". Nothing was added.");
+    });
+    return pages;
+  }
+  // Web addresses compared without http(s), www, a # part, a final slash or case.
+  function normUrl(u) { return str(u).trim().replace(/#.*$/, "").replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "").toLowerCase(); }
+  // Adds web pages and blog posts from the details given. The page itself is never opened: the details must come from the page.
+  function cmdAddWeb(io, rest) {
+    var USAGE = "Usage: add-web URL title=TITLE accessed=YYYY-MM-DD [author=\"Last, First\"] [org=NAME] [site=NAME] [date=DATE] [type=webpage|blogPost] [--collection KEY-or-name] [--yes]   or: add-web FILE [--collection KEY-or-name] [--yes]";
+    var a = parseArgs(rest), pages;
+    if (!a.words.length) die(USAGE);
+    if (/^https?:\/\/\S+$/.test(a.words[0])) {
+      if (a.words.length < 2) die(USAGE);
+      pages = [{ url: a.words[0], sets: a.words.slice(1).map(function (w) {
+        var m = /^([a-z]+)=\s*(\S[\s\S]*)$/.exec(w);
+        if (!m) die(USAGE);
+        return { field: m[1], value: m[2].trim() };
+      }) }];
+    } else pages = readWebFile(io, a.words[0]);
+    if (pages.length > 50) die("Add at most 50 web pages at a time. Nothing was added.");
+    var lib = getLibrary(io), coll = a.opts["--collection"] ? resolveCollection(getCollections(io, lib), a.opts["--collection"]) : null;
+    var have = {}, plan = [];
+    getAll(io, lib, "/items/top?itemType=webpage%20%7C%7C%20blogPost").forEach(function (i) { if (i.data.url) have[normUrl(i.data.url)] = i.key; });
+    pages.forEach(function (p) {
+      var u = normUrl(p.url);
+      if (own(have, u)) {
+        if (!have[u]) { io.out("SKIP (listed twice): " + p.url); return; }
+        io.out("SKIP (already in library, " + have[u] + "): " + p.url + (coll ? "  (to put it in the collection: file " + have[u] + " --collection " + coll.key + ")" : ""));
+        return;
+      }
+      var v = { type: "webpage", title: "", site: "", date: "", accessed: "" }, creators = [], problems = [];
+      p.sets.forEach(function (s) {
+        if (s.field === "org") creators.push({ creatorType: "author", name: s.value });
+        else if (s.field === "author") {
+          var m = /^([^,]+),\s*(\S.*)$/.exec(s.value);
+          if (m) creators.push({ creatorType: "author", firstName: m[2].trim(), lastName: m[1].trim() });
+          else problems.push("author must be written \"Last, First\" (for an organization, use org)");
+        } else if (own(v, s.field)) v[s.field] = s.value;
+        else problems.push("unknown field " + s.field);
+      });
+      if (!v.title) problems.push("no title");
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v.accessed)) problems.push("accessed must be the date the page was read, as YYYY-MM-DD");
+      if (v.type !== "webpage" && v.type !== "blogPost") problems.push("type must be webpage or blogPost");
+      if (problems.length) { io.out("CANNOT ADD " + p.url + " : " + problems.join("; ")); return; }
+      have[u] = "";
+      var o = { itemType: v.type, title: v.title, creators: creators };
+      if (v.site) o[v.type === "blogPost" ? "blogTitle" : "websiteTitle"] = v.site;
+      if (v.date) o.date = v.date;
+      o.url = p.url; o.accessDate = v.accessed;
+      if (coll) o.collections = [coll.key];
+      plan.push(o);
+      var au = creators.map(function (c) { return own(c, "name") ? c.name : c.lastName + ", " + c.firstName; }).join("; ");
+      io.out("PLAN [" + v.type + "]: " + (au || "(no author)") + " (" + (v.date || "no date") + "). " + stop(v.title) + (v.site ? " " + stop(v.site) : "") + " " + p.url + " (accessed " + v.accessed + ")");
+    });
+    if (!plan.length) return;
+    if (coll) io.out("Collection: " + coll.data.name);
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to add these " + plan.length + " items."); return; }
+    guardWrite(io);
+    var r = zotero(io, "POST", "/" + lib + "/items", { body: plan, create: true }), good = r.data.successful || {}, failed = r.data.failed || {};
+    plan.forEach(function (o, j) {
+      if (own(good, String(j))) io.out("ADDED " + good[String(j)].key + " : " + o.title);
+      else io.out("FAILED " + o.url + " : " + (own(failed, String(j)) ? str(failed[String(j)].message) : "no answer from Zotero for this item"));
+    });
   }
 
   // Puts existing items into a collection (never removes them from other collections; makes no copies).
@@ -984,6 +1064,157 @@ var ZoteroCore = (function () {
     });
   }
 
+  // The corrections in a file: a line with an item key, then indented "field: value" lines. Lines starting with # are comments.
+  function readEdits(io, file) {
+    var text = io.readFile(file), edits = [], cur = null;
+    if (text === null) die("No file " + file + " in this project.");
+    text.split(/\r?\n/).forEach(function (line, n) {
+      if (!line.trim() || line.charAt(0) === "#") return;
+      var k = /^([A-Z0-9]{8})(\s|$)/.exec(line), f = /^\s+([A-Za-z]+[0-9]*):\s*(\S.*)$/.exec(line);
+      if (k) { cur = { key: k[1], sets: [] }; edits.push(cur); }
+      else if (f && cur) cur.sets.push({ field: f[1], value: f[2].trim() });
+      else die("Line " + (n + 1) + " of " + file + " is not an item key or an indented \"field: value\". Nothing was changed.");
+    });
+    return edits;
+  }
+  // Corrects bibliographic fields of items (title, date, DOI ..., itemType, authorN). Never empties a field.
+  function cmdEdit(io, rest) {
+    var USAGE = "Usage: edit ITEMKEY FIELD=VALUE [FIELD=VALUE ...] [--yes]   or: edit FILE [--yes]   (fields: title, date, DOI, itemType, author2=\"Last, First\" ...)";
+    var a = parseArgs(rest), edits;
+    if (!a.words.length) die(USAGE);
+    if (validKey(a.words[0])) {
+      edits = [{ key: a.words[0], sets: a.words.slice(1).map(function (w) {
+        var m = /^([A-Za-z]+[0-9]*)=\s*(\S[\s\S]*)$/.exec(w);
+        if (!m) die(USAGE);
+        return { field: m[1], value: m[2].trim() };
+      }) }];
+      if (!edits[0].sets.length) die(USAGE);
+    } else edits = readEdits(io, a.words[0]);
+    var lib = getLibrary(io), items = fetchItems(io, lib, edits.map(function (e) { return e.key; })), fieldsOf = {}, plan = [], seen = {};
+    function typeFields(type) {
+      if (!own(fieldsOf, type)) {
+        var r = zotero(io, "GET", "/itemTypeFields?itemType=" + enc(type), { raw: true });
+        fieldsOf[type] = r.status === 200 ? (r.data || []).map(function (f) { return str(f.field); }) : null;
+        if (r.status === 403 || r.status >= 500) die("Zotero error " + r.status + ". " + explainStatus(r.status));
+      }
+      return fieldsOf[type];
+    }
+    edits.forEach(function (e) {
+      var k = e.key;
+      if (own(seen, k)) { io.out("SKIP " + k + " : listed twice; only the first is used"); return; }
+      seen[k] = true;
+      if (!own(items, k)) { io.out("NOT FOUND " + k + " : no item with this key in the library"); return; }
+      var d = items[k].data;
+      if (d.itemType === "note" || d.itemType === "attachment" || d.itemType === "annotation") { io.out("SKIP " + k + " : a note or attachment, not a bibliographic item"); return; }
+      var type = str(d.itemType), problems = [], lines = [], o = { key: k, version: items[k].version }, creators = null;
+      e.sets.forEach(function (s) { if (s.field === "itemType") type = s.value; });
+      var valid = typeFields(type);
+      if (!valid) { io.out("CANNOT EDIT " + k + " : Zotero has no item type \"" + type + "\""); return; }
+      if (type !== d.itemType) {
+        lines.push("     itemType: " + d.itemType + " -> " + type);
+        o.itemType = type;
+        typeFields(str(d.itemType)).forEach(function (f) { if (str(d[f]) && valid.indexOf(f) < 0) problems.push("a " + type + " has no field " + f + " (now: " + str(d[f]) + ")"); });
+      }
+      e.sets.forEach(function (s) {
+        if (s.field === "itemType") return;
+        var m = /^author([0-9]+)$/.exec(s.field);
+        if (m) {
+          var all = creators || (d.creators || []).map(function (c) { var x = {}; Object.keys(c).forEach(function (p) { x[p] = c[p]; }); return x; });
+          var c = all.filter(function (x) { return x.creatorType === "author"; })[Number(m[1]) - 1], name = /^([^,]+),\s*(\S.*)$/.exec(s.value);
+          if (!c) { problems.push("there is no " + s.field); return; }
+          if (!name) { problems.push(s.field + " must be written \"Last, First\""); return; }
+          var was = own(c, "name") ? str(c.name) : str(c.lastName) + ", " + str(c.firstName), now = name[1].trim() + ", " + name[2].trim();
+          if (was === now) return;
+          delete c.name; c.lastName = name[1].trim(); c.firstName = name[2].trim();
+          creators = all;
+          lines.push("     " + s.field + ": " + was + " -> " + now);
+        } else if (valid.indexOf(s.field) < 0) problems.push("a " + type + " has no field " + s.field);
+        else if (str(d[s.field]) !== s.value) {
+          o[s.field] = s.value;
+          lines.push("     " + s.field + ": " + (str(d[s.field]) || "(empty)") + " -> " + s.value);
+        }
+      });
+      if (problems.length) { io.out("CANNOT EDIT " + k + " : " + problems.join("; ")); return; }
+      if (!lines.length) { io.out("ALREADY CORRECT " + k + " : " + str(d.title)); return; }
+      if (creators) o.creators = creators;
+      io.out("PLAN " + k + " : " + str(d.title));
+      lines.forEach(function (l) { io.out(l); });
+      plan.push(o);
+    });
+    if (!plan.length) return;
+    if (!a.yes) { io.out(""); io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to change these " + plan.length + " items."); return; }
+    guardWrite(io);
+    batchWrite(io, lib, "items", plan, function (o) { return "Changed " + o.key; });
+  }
+
+  // A size in MB with one decimal (at least 0.1), the same on both helpers.
+  function sizeText(bytes) {
+    var t = Math.max(1, Math.floor(bytes / 1048576 * 10 + 0.5));
+    return Math.floor(t / 10) + "." + (t % 10) + " MB";
+  }
+  // Attaches PDFs from pdfs/ to their items in Zotero. Items that already have a PDF in Zotero are left alone; nothing is replaced.
+  function cmdUpload(io, rest) {
+    var a = parseArgs(rest);
+    if (!a.words.length && !a.opts["--collection"]) die("Usage: upload ITEMKEY [ITEMKEY ...] | --collection KEY-or-name [--yes]");
+    var lib = getLibrary(io), c = syncCache(io, lib), keys = itemKeysFor(io, lib, c, a);
+    if (!keys.length) return;
+    // An attachment record without its file (an upload that stopped halfway) is finished, not made again.
+    var have = {}, unfinished = {};
+    getAll(io, lib, "/items?itemType=attachment").forEach(function (att) {
+      var d = att.data || {};
+      if (!d.parentItem || d.contentType !== "application/pdf" || d.linkMode === "linked_url") return;
+      if (d.linkMode === "imported_file" && !d.md5 && localPdf(str(d.filename), d.parentItem)) unfinished[d.parentItem + "/" + d.filename] = att.key;
+      else have[d.parentItem] = true;
+    });
+    var local = (io.listDir("pdfs") || []).slice().sort(ordinal), plan = [], total = 0;
+    keys.forEach(function (k) {
+      var label = itemLabel(c.items[k]);
+      if (own(have, k)) { io.out("ALREADY IN ZOTERO " + k + "  " + label); return; }
+      var files = local.filter(function (f) { return localPdf(f, k); });
+      if (!files.length) { io.out("NO PDF IN pdfs/ " + k + "  " + label); return; }
+      if (files.length > 1) { io.out("SEVERAL PDFS " + k + " : " + files.join(", ") + "  (keep one with this key in its name)"); return; }
+      var facts = io.fileFacts("pdfs/" + files[0]);
+      if (!facts) { io.out("CANNOT READ pdfs/" + files[0]); return; }
+      if (!facts.isPdf) { io.out("NOT A PDF pdfs/" + files[0]); return; }
+      io.out("PLAN upload pdfs/" + files[0] + " (" + sizeText(facts.size) + ")");
+      io.out("     to: " + k + "  " + label);
+      total += facts.size;
+      plan.push({ key: k, name: files[0], facts: facts, att: own(unfinished, k + "/" + files[0]) ? unfinished[k + "/" + files[0]] : "" });
+    });
+    if (!plan.length) return;
+    io.out("");
+    io.out(plan.length + " PDFs to upload, " + sizeText(total) + " in all. They use the Zotero storage of the library's owner, and everyone in a group library can open them.");
+    if (!a.yes) { io.out(readOnly(io) ? READ_ONLY_NOTE : "Preview only - nothing was written. Repeat the command with --yes to upload these files."); return; }
+    guardWrite(io);
+    var done = 0, isNew = { "If-None-Match": "*" };   // * : only if Zotero has no file there yet
+    plan.forEach(function (p) {
+      var att = p.att, r;
+      if (!att) {
+        r = zotero(io, "POST", "/" + lib + "/items", { create: true,
+          body: [{ itemType: "attachment", parentItem: p.key, linkMode: "imported_file", title: p.name, contentType: "application/pdf", filename: p.name }] });
+        var made = r.data && r.data.successful && r.data.successful["0"], f = r.data && r.data.failed && r.data.failed["0"];
+        if (!made) { io.out("FAILED " + p.key + " : Zotero did not make the attachment. " + (f ? str(f.message) : "")); return; }
+        att = made.key;
+      }
+      var left = "The attachment record " + att + " has no file yet: run the same command again to finish it, or delete it in Zotero.";
+      var path = "/" + lib + "/items/" + att + "/file";
+      r = zotero(io, "POST", path, { raw: true, headers: isNew,
+        form: "md5=" + p.facts.md5 + "&filename=" + enc(p.name) + "&filesize=" + p.facts.size + "&mtime=" + p.facts.mtime });
+      if (r.status === 403) die("Stopped at " + p.key + ": Zotero does not allow file uploads here (HTTP 403). The key may lack write permission, or the group does not allow file editing. " + left);
+      if (r.status === 413) die("Stopped at " + p.key + ": the file does not fit in the Zotero storage of the library's owner (HTTP 413). " + left);
+      if (r.status >= 400) { io.out("FAILED " + p.key + " : Zotero error " + r.status + ". " + left); return; }
+      if (!r.data.exists) {
+        var status = io.sendFile(str(r.data.url), str(r.data.contentType), str(r.data.prefix), "pdfs/" + p.name, str(r.data.suffix));
+        if (status < 200 || status >= 300) { io.out("FAILED " + p.key + " : the file did not reach Zotero's storage (" + (status ? "HTTP " + status : "no connection") + "). " + left); return; }
+        r = zotero(io, "POST", path, { raw: true, headers: isNew, form: "upload=" + enc(str(r.data.uploadKey)) });
+        if (r.status >= 400) { io.out("FAILED " + p.key + " : Zotero did not register the file (HTTP " + r.status + "). " + left); return; }
+      }
+      done++;
+      io.out("UPLOADED " + p.key + "  pdfs/" + p.name);
+    });
+    io.out("Uploaded: " + done + "; failed: " + (plan.length - done));
+  }
+
   function cmdSearch(io, rest) {
     // An argument with spaces is an exact phrase ("politics of hope"): the quotes are added here, because some shells drop them.
     var a = parseArgs(rest), q = a.words.map(function (w) { w = w.trim(); return /\s/.test(w) && !/^".*"$/.test(w) ? "\"" + w + "\"" : w; }).join(" ").trim();
@@ -1399,6 +1630,15 @@ var ZoteroCore = (function () {
       "                              look each DOI up on Crossref, preview, and add with --yes",
       "                              (journal articles, book chapters, conference papers,",
       "                              preprints, books)",
+      "  add-web URL title=T accessed=YYYY-MM-DD [author=\"Last, First\"] [org=NAME] [site=NAME] [date=D]",
+      "          [type=blogPost] | FILE  [--collection C] [--yes]",
+      "                              add web pages or blog posts from the details you give",
+      "  upload ITEMKEY [...] | --collection C [--yes]",
+      "                              attach the PDFs in pdfs/ to their items in Zotero (items that already",
+      "                              have a PDF there are left alone)",
+      "  edit ITEMKEY FIELD=VALUE [...] | FILE [--yes]",
+      "                              correct details of items (title, date, DOI, itemType, author2 ...);",
+      "                              shows old and new values; never empties a field",
       "  file ITEMKEY [ITEMKEY ...] --collection C [--yes]",
       "                              put items already in the library into a collection",
       "                              (keeps their other collections; makes no copies)",
@@ -1476,6 +1716,9 @@ var ZoteroCore = (function () {
       case "list": return cmdList(io, rest);
       case "has": return cmdHas(io, rest);
       case "add-doi": return cmdAddDoi(io, rest);
+      case "add-web": return cmdAddWeb(io, rest);
+      case "upload": return cmdUpload(io, rest);
+      case "edit": return cmdEdit(io, rest);
       case "file": return cmdFile(io, rest);
       case "unfile": return cmdUnfile(io, rest);
       case "move": return cmdMove(io, rest);

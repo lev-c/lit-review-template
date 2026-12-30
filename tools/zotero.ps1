@@ -7,8 +7,8 @@
 #     the optional OpenAlex key.
 #   * Claude only runs commands like  .\zotero.cmd collections .  It never sees
 #     the key and this script never prints it.
-#   * Reading is always allowed. Anything that writes (add-doi, file, tag,
-#     status, new-collection) shows a preview and writes only when you add
+#   * Reading is always allowed. Anything that writes (add-doi, add-web, upload, edit,
+#     file, tag, status, new-collection) shows a preview and writes only when you add
 #     --yes. There is NO delete command.
 #
 # The Mac helper (tools/zotero-core.js) does the same: keep the two in step
@@ -182,6 +182,46 @@ function Save-Download([string]$Url, [string]$Rel) {
     return [pscustomobject]@{ Status = $status; IsPdf = $isPdf }
 }
 
+# A file's size, MD5, date (whole seconds, in milliseconds) and whether it is a PDF; $null if it cannot be read.
+function Get-FileFacts([string]$Rel) {
+    $path = In-Project $Rel
+    $fs = $null; $md5 = $null
+    try {
+        $fs = [IO.File]::OpenRead($path)
+        $buf = New-Object byte[] 4; $n = $fs.Read($buf, 0, 4)
+        $isPdf = ($n -eq 4 -and [Text.Encoding]::ASCII.GetString($buf) -ceq '%PDF')
+        $fs.Position = 0
+        $md5 = [Security.Cryptography.MD5]::Create()
+        $hash = [BitConverter]::ToString($md5.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+        $mtime = [DateTimeOffset]::new([IO.File]::GetLastWriteTimeUtc($path)).ToUnixTimeSeconds() * 1000
+        return [pscustomobject]@{ Size = [long]$fs.Length; Md5 = $hash; Mtime = [long]$mtime; IsPdf = $isPdf }
+    } catch { return $null }
+    finally { if ($md5) { $md5.Dispose() }; if ($fs) { $fs.Close() } }
+}
+# Sends a file to the storage address Zotero gave for it, between the prefix and suffix Zotero gave. The Zotero key is NOT sent
+# (the address carries its own one-time permission). Returns the HTTP status; 0 means no connection.
+function Send-File([string]$Url, [string]$ContentType, [string]$Prefix, [string]$Rel, [string]$Suffix) {
+    $fs = $null
+    try {
+        $before = $Utf8.GetBytes($Prefix); $after = $Utf8.GetBytes($Suffix)
+        $fs = [IO.File]::OpenRead((In-Project $Rel))
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'POST'; $req.Timeout = 600000; $req.ReadWriteTimeout = 600000
+        $req.UserAgent = 'zotero-claude-helper'; $req.ContentType = $ContentType
+        $req.ContentLength = $before.Length + $fs.Length + $after.Length
+        $s = $req.GetRequestStream()
+        $s.Write($before, 0, $before.Length); $fs.CopyTo($s); $s.Write($after, 0, $after.Length); $s.Close()
+        $resp = $req.GetResponse()
+        $status = [int]$resp.StatusCode; $resp.Close()
+        return $status
+    } catch {
+        $ex = $_.Exception
+        while ($ex -and -not ($ex -is [Net.WebException]) -and $ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex -is [Net.WebException] -and $ex.Response) { $status = [int]$ex.Response.StatusCode; $ex.Response.Close(); return $status }
+        return 0
+    } finally { if ($fs) { $fs.Close() } }
+}
+
 function Explain-Status([int]$Code) {
     switch ($Code) {
         403 { 'Zotero says this key is not allowed to do that (for example no write permission), or this computer blocks api.zotero.org.' }
@@ -196,7 +236,7 @@ function Explain-Status([int]$Code) {
 # Calls the Zotero API. Returns Status, Headers and Data (parsed JSON, or the text with -Text).
 # Waits and retries (twice) when Zotero says there were too many requests.
 function Invoke-Zotero {
-    param([string]$Method, [string]$Path, $Body = $null, [hashtable]$Extra = @{}, [switch]$Raw, [switch]$Text, [switch]$Create)
+    param([string]$Method, [string]$Path, $Body = $null, [hashtable]$Extra = @{}, [switch]$Raw, [switch]$Text, [switch]$Create, [string]$Form = '')
     if (-not (Has-Key 'zotero')) { Die 'No Zotero key found. Double-click setup-windows.bat to enter it (one time).' }
     $h = @{ 'Zotero-API-Version' = '3' }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
@@ -205,6 +245,9 @@ function Invoke-Zotero {
         $json = ConvertTo-Json -InputObject $Body -Depth 10 -Compress
         $h['Content-Type'] = 'application/json; charset=utf-8'
         if ($Create) { $h['Zotero-Write-Token'] = [guid]::NewGuid().ToString('N') }   # creating only (updates carry versions instead)
+    } elseif ($Form) {   # already encoded form fields (the file upload steps)
+        $json = $Form
+        $h['Content-Type'] = 'application/x-www-form-urlencoded'
     }
     $attempt = 0
     while ($true) {
@@ -665,6 +708,96 @@ function Cmd-AddDoi {
     $ok = @($r.Data.successful.PSObject.Properties).Count; $bad = @($r.Data.failed.PSObject.Properties).Count
     Say "Written: $ok; failed: $bad"
     foreach ($f in $r.Data.failed.PSObject.Properties) { Say "  failed: $($f.Value.message)" }
+}
+
+# The web pages in a file: a line with the address, then indented "field: value" lines. Lines starting with # are comments.
+function Read-WebFile([string]$File) {
+    $text = Read-TextFile (In-Project $File)
+    if ($null -eq $text) { Die "No file $File in this project." }
+    $pages = New-Object Collections.ArrayList; $cur = $null; $n = 0
+    foreach ($line in ($text -split "`r?`n")) {
+        $n++
+        if (-not $line.Trim() -or $line.StartsWith('#')) { continue }
+        if ($line -cmatch '^(https?://\S+)\s*$') { $cur = [pscustomobject]@{ Url = $Matches[1]; Sets = (New-Object Collections.ArrayList) }; [void]$pages.Add($cur) }
+        elseif ($cur -and $line -cmatch '^\s+([a-z]+):\s*(\S.*)$') { [void]$cur.Sets.Add([pscustomobject]@{ Field = $Matches[1]; Value = $Matches[2].Trim() }) }
+        else { Die "Line $n of $File is not a web address or an indented `"field: value`". Nothing was added." }
+    }
+    return ,$pages.ToArray()
+}
+# Web addresses compared without http(s), www, a # part, a final slash or case.
+function Norm-Url([string]$u) { return ($u.Trim() -replace '#.*$', '' -replace '^https?://(www\.)?', '' -replace '/+$', '').ToLowerInvariant() }
+# Adds web pages and blog posts from the details given. The page itself is never opened: the details must come from the page.
+function Cmd-AddWeb {
+    $usage = 'Usage: add-web URL title=TITLE accessed=YYYY-MM-DD [author="Last, First"] [org=NAME] [site=NAME] [date=DATE] [type=webpage|blogPost] [--collection KEY-or-name] [--yes]   or: add-web FILE [--collection KEY-or-name] [--yes]'
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0) { Die $usage }
+    if ($a.Words[0] -cmatch '^https?://\S+$') {
+        if ($a.Words.Count -lt 2) { Die $usage }
+        $sets = @(foreach ($w in $a.Words[1..($a.Words.Count - 1)]) {
+            if ($w -cnotmatch '^([a-z]+)=\s*(\S[\s\S]*)$') { Die $usage }
+            [pscustomobject]@{ Field = $Matches[1]; Value = $Matches[2].Trim() }
+        })
+        $pages = @([pscustomobject]@{ Url = $a.Words[0]; Sets = $sets })
+    } else { $pages = Read-WebFile $a.Words[0] }
+    if ($pages.Count -gt 50) { Die 'Add at most 50 web pages at a time. Nothing was added.' }
+    $lib = Get-Library
+    $coll = if ($a.Opts['--collection']) { Resolve-Collection (Get-Collections $lib) $a.Opts['--collection'] } else { $null }
+    $have = @{}
+    foreach ($i in (Get-All $lib '/items/top?itemType=webpage%20%7C%7C%20blogPost')) { if ([string]$i.data.url) { $have[(Norm-Url ([string]$i.data.url))] = [string]$i.key } }
+    $plan = @()
+    foreach ($p in $pages) {
+        $u = Norm-Url $p.Url
+        if ($have.ContainsKey($u)) {
+            $k = $have[$u]
+            if (-not $k) { Say "SKIP (listed twice): $($p.Url)"; continue }
+            $hint = if ($coll) { "  (to put it in the collection: file $k --collection $($coll.key))" } else { '' }
+            Say "SKIP (already in library, $k): $($p.Url)$hint"; continue
+        }
+        $type = 'webpage'; $title = ''; $site = ''; $date = ''; $accessed = ''; $creators = @(); $problems = @()
+        foreach ($s in $p.Sets) {
+            switch -CaseSensitive ($s.Field) {
+                'title'    { $title = $s.Value }
+                'site'     { $site = $s.Value }
+                'date'     { $date = $s.Value }
+                'accessed' { $accessed = $s.Value }
+                'type'     { $type = $s.Value }
+                'org'      { $creators += [ordered]@{ creatorType = 'author'; name = $s.Value } }
+                'author'   {
+                    if ($s.Value -cmatch '^([^,]+),\s*(\S.*)$') { $creators += [ordered]@{ creatorType = 'author'; firstName = $Matches[2].Trim(); lastName = $Matches[1].Trim() } }
+                    else { $problems += 'author must be written "Last, First" (for an organization, use org)' }
+                }
+                default    { $problems += "unknown field $($s.Field)" }
+            }
+        }
+        if (-not $title) { $problems += 'no title' }
+        if ($accessed -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') { $problems += 'accessed must be the date the page was read, as YYYY-MM-DD' }
+        if (@('webpage', 'blogPost') -cnotcontains $type) { $problems += 'type must be webpage or blogPost' }
+        if ($problems.Count) { Say "CANNOT ADD $($p.Url) : $($problems -join '; ')"; continue }
+        $have[$u] = ''
+        $o = [ordered]@{ itemType = $type; title = $title; creators = @($creators) }
+        if ($site) { $o[$(if ($type -ceq 'blogPost') { 'blogTitle' } else { 'websiteTitle' })] = $site }
+        if ($date) { $o['date'] = $date }
+        $o['url'] = $p.Url; $o['accessDate'] = $accessed
+        if ($coll) { $o['collections'] = @([string]$coll.key) }
+        $plan += $o
+        $au = (@($creators | ForEach-Object { if ($_.Contains('name')) { $_['name'] } else { "$($_['lastName']), $($_['firstName'])" } }) -join '; ')
+        Say "PLAN [$type]: $(if ($au) { $au } else { '(no author)' }) ($(if ($date) { $date } else { 'no date' })). $(Stop-Text $title)$(if ($site) { ' ' + (Stop-Text $site) } else { '' }) $($p.Url) (accessed $accessed)"
+    }
+    if ($plan.Count -eq 0) { return }
+    if ($coll) { Say "Collection: $($coll.data.name)" }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say "Preview only - nothing was written. Repeat the command with --yes to add these $($plan.Count) items." }
+        return
+    }
+    Assert-Write
+    $r = Invoke-Zotero POST "/$lib/items" -Body @($plan) -Create
+    for ($j = 0; $j -lt $plan.Count; $j++) {
+        $s = if ($r.Data.successful) { $r.Data.successful.PSObject.Properties["$j"] } else { $null }
+        $f = if ($r.Data.failed) { $r.Data.failed.PSObject.Properties["$j"] } else { $null }
+        if ($s) { Say "ADDED $($s.Value.key) : $($plan[$j]['title'])" }
+        else { Say "FAILED $($plan[$j]['url']) : $(if ($f) { [string]$f.Value.message } else { 'no answer from Zotero for this item' })" }
+    }
 }
 
 # Puts existing items into a collection (never removes them from other collections; makes no copies).
@@ -1272,6 +1405,183 @@ function Cmd-FetchOa {
         }
         if (-not $saved) { Say ("COULD NOT DOWNLOAD doi:$doi  open " + $(if ($landing) { $landing } else { $urls[0] }) + " in your browser and save the PDF as $file") }
     }
+}
+
+# The corrections in a file: a line with an item key, then indented "field: value" lines. Lines starting with # are comments.
+function Read-Edits([string]$File) {
+    $text = Read-TextFile (In-Project $File)
+    if ($null -eq $text) { Die "No file $File in this project." }
+    $edits = New-Object Collections.ArrayList; $cur = $null; $n = 0
+    foreach ($line in ($text -split "`r?`n")) {
+        $n++
+        if (-not $line.Trim() -or $line.StartsWith('#')) { continue }
+        if ($line -cmatch '^([A-Z0-9]{8})(\s|$)') { $cur = [pscustomobject]@{ Key = $Matches[1]; Sets = (New-Object Collections.ArrayList) }; [void]$edits.Add($cur) }
+        elseif ($cur -and $line -cmatch '^\s+([A-Za-z]+[0-9]*):\s*(\S.*)$') { [void]$cur.Sets.Add([pscustomobject]@{ Field = $Matches[1]; Value = $Matches[2].Trim() }) }
+        else { Die "Line $n of $File is not an item key or an indented `"field: value`". Nothing was changed." }
+    }
+    return ,$edits.ToArray()
+}
+$script:TypeFields = @{}
+function Get-TypeFields([string]$Type) {
+    if (-not $script:TypeFields.ContainsKey($Type)) {
+        $r = Invoke-Zotero GET "/itemTypeFields?itemType=$(Enc $Type)" -Raw
+        $script:TypeFields[$Type] = if ($r.Status -eq 200) { [string[]]@($r.Data | ForEach-Object { [string]$_.field }) } else { $null }
+        if ($r.Status -eq 403 -or $r.Status -ge 500) { Die ("Zotero error $($r.Status). " + (Explain-Status $r.Status)) }
+    }
+    return $script:TypeFields[$Type]
+}
+# Corrects bibliographic fields of items (title, date, DOI ..., itemType, authorN). Never empties a field.
+function Cmd-Edit {
+    $usage = 'Usage: edit ITEMKEY FIELD=VALUE [FIELD=VALUE ...] [--yes]   or: edit FILE [--yes]   (fields: title, date, DOI, itemType, author2="Last, First" ...)'
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0) { Die $usage }
+    if ($a.Words[0] -cmatch '^[A-Z0-9]{8}$') {
+        if ($a.Words.Count -lt 2) { Die $usage }
+        $sets = @(foreach ($w in $a.Words[1..($a.Words.Count - 1)]) {
+            if ($w -cnotmatch '^([A-Za-z]+[0-9]*)=\s*(\S[\s\S]*)$') { Die $usage }
+            [pscustomobject]@{ Field = $Matches[1]; Value = $Matches[2].Trim() }
+        })
+        $edits = @([pscustomobject]@{ Key = $a.Words[0]; Sets = $sets })
+    } else { $edits = Read-Edits $a.Words[0] }
+    $lib = Get-Library
+    $items = Fetch-Items $lib @($edits | ForEach-Object { $_.Key })
+    $plan = @(); $seen = @{}
+    foreach ($e in $edits) {
+        $k = $e.Key
+        if ($seen.ContainsKey($k)) { Say "SKIP $k : listed twice; only the first is used"; continue }
+        $seen[$k] = $true
+        if (-not $items.ContainsKey($k)) { Say "NOT FOUND $k : no item with this key in the library"; continue }
+        $d = $items[$k].data
+        if (@('note', 'attachment', 'annotation') -ccontains [string]$d.itemType) { Say "SKIP $k : a note or attachment, not a bibliographic item"; continue }
+        $type = [string]$d.itemType; $problems = @(); $lines = @(); $creators = $null
+        $o = [ordered]@{ key = $k; version = [long]$items[$k].version }
+        foreach ($s in $e.Sets) { if ($s.Field -ceq 'itemType') { $type = $s.Value } }
+        $valid = Get-TypeFields $type
+        if (-not $valid) { Say "CANNOT EDIT $k : Zotero has no item type `"$type`""; continue }
+        if ($type -cne [string]$d.itemType) {
+            $lines += "     itemType: $($d.itemType) -> $type"
+            $o['itemType'] = $type
+            foreach ($f in (Get-TypeFields ([string]$d.itemType))) { if ([string]$d.$f -and -not ($valid -ccontains $f)) { $problems += "a $type has no field $f (now: $([string]$d.$f))" } }
+        }
+        foreach ($s in $e.Sets) {
+            if ($s.Field -ceq 'itemType') { continue }
+            if ($s.Field -cmatch '^author([0-9]+)$') {
+                $nr = [int]$Matches[1]
+                $all = $creators
+                if ($null -eq $all) { $all = @(foreach ($c in @($d.creators)) { if ($null -ne $c) { $x = [ordered]@{}; foreach ($p in $c.PSObject.Properties) { $x[$p.Name] = $p.Value }; $x } }) }
+                $authors = @($all | Where-Object { $_['creatorType'] -ceq 'author' })
+                if ($nr -lt 1 -or $nr -gt $authors.Count) { $problems += "there is no $($s.Field)"; continue }
+                if ($s.Value -cnotmatch '^([^,]+),\s*(\S.*)$') { $problems += "$($s.Field) must be written `"Last, First`""; continue }
+                $last = $Matches[1].Trim(); $first = $Matches[2].Trim()
+                $c = $authors[$nr - 1]
+                $was = if ($c.Contains('name')) { [string]$c['name'] } else { "$($c['lastName']), $($c['firstName'])" }
+                if ($was -ceq "$last, $first") { continue }
+                if ($c.Contains('name')) { $c.Remove('name') }
+                $c['lastName'] = $last; $c['firstName'] = $first
+                $creators = $all
+                $lines += "     $($s.Field): $was -> $last, $first"
+            } elseif (-not ($valid -ccontains $s.Field)) { $problems += "a $type has no field $($s.Field)" }
+            else {
+                $old = [string]$d.($s.Field)
+                if ($old -cne $s.Value) {
+                    $o[$s.Field] = $s.Value
+                    $lines += "     $($s.Field): $(if ($old) { $old } else { '(empty)' }) -> $($s.Value)"
+                }
+            }
+        }
+        if ($problems.Count) { Say "CANNOT EDIT $k : $($problems -join '; ')"; continue }
+        if ($lines.Count -eq 0) { Say "ALREADY CORRECT $k : $($d.title)"; continue }
+        if ($null -ne $creators) { $o['creators'] = @($creators) }
+        Say "PLAN $k : $($d.title)"
+        foreach ($l in $lines) { Say $l }
+        $plan += $o
+    }
+    if ($plan.Count -eq 0) { return }
+    if (-not $a.Yes) {
+        Say ''
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say "Preview only - nothing was written. Repeat the command with --yes to change these $($plan.Count) items." }
+        return
+    }
+    Assert-Write
+    Batch-Write $lib 'items' $plan { param($p) "Changed $($p.key)" }
+}
+
+# A size in MB with one decimal (at least 0.1), the same on both helpers.
+function Size-Text([long]$Bytes) {
+    $t = [long][Math]::Max(1, [Math]::Floor($Bytes / 1048576 * 10 + 0.5))
+    return "$([long][Math]::Floor($t / 10)).$($t % 10) MB"
+}
+# Attaches PDFs from pdfs/ to their items in Zotero. Items that already have a PDF in Zotero are left alone; nothing is replaced.
+function Cmd-Upload {
+    $a = Parse-Args $Rest
+    if ($a.Words.Count -eq 0 -and -not $a.Opts['--collection']) { Die 'Usage: upload ITEMKEY [ITEMKEY ...] | --collection KEY-or-name [--yes]' }
+    $lib = Get-Library
+    $items = Sync-Cache $lib
+    $keys = Item-KeysFor $lib $items $a
+    if ($keys.Count -eq 0) { return }
+    # An attachment record without its file (an upload that stopped halfway) is finished, not made again.
+    $have = @{}; $unfinished = @{}
+    foreach ($att in (Get-All $lib '/items?itemType=attachment')) {
+        $d = $att.data
+        if (-not $d.parentItem -or $d.contentType -cne 'application/pdf' -or $d.linkMode -ceq 'linked_url') { continue }
+        $p = [string]$d.parentItem
+        if ($d.linkMode -ceq 'imported_file' -and -not $d.md5 -and (Local-Pdf ([string]$d.filename) $p)) { $unfinished["$p/$($d.filename)"] = [string]$att.key }
+        else { $have[$p] = $true }
+    }
+    $pdfDir = In-Project 'pdfs'
+    $local = if (Test-Path -LiteralPath $pdfDir) { Sort-Ordinal @(Get-ChildItem -LiteralPath $pdfDir -Force | ForEach-Object { $_.Name }) } else { @() }
+    $plan = @(); $total = [long]0
+    foreach ($k in $keys) {
+        $label = Item-Label $items[$k]
+        if ($have.ContainsKey($k)) { Say "ALREADY IN ZOTERO $k  $label"; continue }
+        $files = @($local | Where-Object { Local-Pdf $_ $k })
+        if ($files.Count -eq 0) { Say "NO PDF IN pdfs/ $k  $label"; continue }
+        if ($files.Count -gt 1) { Say ("SEVERAL PDFS $k : " + ($files -join ', ') + '  (keep one with this key in its name)'); continue }
+        $facts = Get-FileFacts "pdfs/$($files[0])"
+        if (-not $facts) { Say "CANNOT READ pdfs/$($files[0])"; continue }
+        if (-not $facts.IsPdf) { Say "NOT A PDF pdfs/$($files[0])"; continue }
+        Say "PLAN upload pdfs/$($files[0]) ($(Size-Text $facts.Size))"
+        Say "     to: $k  $label"
+        $total += $facts.Size
+        $plan += [pscustomobject]@{ Key = $k; Name = $files[0]; Facts = $facts; Att = [string]$unfinished["$k/$($files[0])"] }
+    }
+    if ($plan.Count -eq 0) { return }
+    Say ''
+    Say "$($plan.Count) PDFs to upload, $(Size-Text $total) in all. They use the Zotero storage of the library's owner, and everyone in a group library can open them."
+    if (-not $a.Yes) {
+        if (Test-ReadOnly) { Say $ReadOnlyNote } else { Say 'Preview only - nothing was written. Repeat the command with --yes to upload these files.' }
+        return
+    }
+    Assert-Write
+    $done = 0; $new = @{ 'If-None-Match' = '*' }   # * : only if Zotero has no file there yet
+    foreach ($p in $plan) {
+        $att = $p.Att
+        if (-not $att) {
+            $rec = [ordered]@{ itemType = 'attachment'; parentItem = $p.Key; linkMode = 'imported_file'; title = $p.Name; contentType = 'application/pdf'; filename = $p.Name }
+            $r = Invoke-Zotero POST "/$lib/items" -Body @($rec) -Create
+            $made = if ($r.Data -and $r.Data.successful) { $r.Data.successful.PSObject.Properties['0'] } else { $null }
+            if (-not $made) {
+                $f = if ($r.Data -and $r.Data.failed) { $r.Data.failed.PSObject.Properties['0'] } else { $null }
+                Say "FAILED $($p.Key) : Zotero did not make the attachment. $(if ($f) { [string]$f.Value.message })"; continue
+            }
+            $att = [string]$made.Value.key
+        }
+        $left = "The attachment record $att has no file yet: run the same command again to finish it, or delete it in Zotero."
+        $form = "md5=$($p.Facts.Md5)&filename=$(Enc $p.Name)&filesize=$($p.Facts.Size)&mtime=$($p.Facts.Mtime)"
+        $r = Invoke-Zotero POST "/$lib/items/$att/file" -Extra $new -Form $form -Raw
+        if ($r.Status -eq 403) { Die "Stopped at $($p.Key): Zotero does not allow file uploads here (HTTP 403). The key may lack write permission, or the group does not allow file editing. $left" }
+        if ($r.Status -eq 413) { Die "Stopped at $($p.Key): the file does not fit in the Zotero storage of the library's owner (HTTP 413). $left" }
+        if ($r.Status -ge 400) { Say "FAILED $($p.Key) : Zotero error $($r.Status). $left"; continue }
+        if (-not $r.Data.exists) {
+            $status = Send-File ([string]$r.Data.url) ([string]$r.Data.contentType) ([string]$r.Data.prefix) "pdfs/$($p.Name)" ([string]$r.Data.suffix)
+            if ($status -lt 200 -or $status -ge 300) { Say "FAILED $($p.Key) : the file did not reach Zotero's storage ($(if ($status) { "HTTP $status" } else { 'no connection' })). $left"; continue }
+            $r = Invoke-Zotero POST "/$lib/items/$att/file" -Extra $new -Form ('upload=' + (Enc ([string]$r.Data.uploadKey))) -Raw
+            if ($r.Status -ge 400) { Say "FAILED $($p.Key) : Zotero did not register the file (HTTP $($r.Status)). $left"; continue }
+        }
+        $done++
+        Say "UPLOADED $($p.Key)  pdfs/$($p.Name)"
+    }
+    Say "Uploaded: $done; failed: $($plan.Count - $done)"
 }
 
 function Cmd-Search {
@@ -1887,6 +2197,15 @@ Changing your library (preview first; writes only with --yes):
                               look each DOI up on Crossref, preview, and add with --yes
                               (journal articles, book chapters, conference papers,
                               preprints, books)
+  add-web URL title=T accessed=YYYY-MM-DD [author="Last, First"] [org=NAME] [site=NAME] [date=D]
+          [type=blogPost] | FILE  [--collection C] [--yes]
+                              add web pages or blog posts from the details you give
+  upload ITEMKEY [...] | --collection C [--yes]
+                              attach the PDFs in pdfs/ to their items in Zotero (items that already
+                              have a PDF there are left alone)
+  edit ITEMKEY FIELD=VALUE [...] | FILE [--yes]
+                              correct details of items (title, date, DOI, itemType, author2 ...);
+                              shows old and new values; never empties a field
   file ITEMKEY [ITEMKEY ...] --collection C [--yes]
                               put items already in the library into a collection
                               (keeps their other collections; makes no copies)
@@ -1918,6 +2237,9 @@ switch ($Command) {
     'list'           { Cmd-List }
     'has'            { Cmd-Has }
     'add-doi'        { Cmd-AddDoi }
+    'add-web'        { Cmd-AddWeb }
+    'upload'         { Cmd-Upload }
+    'edit'           { Cmd-Edit }
     'file'           { Cmd-File }
     'unfile'         { Cmd-Unfile }
     'move'           { Cmd-Move }

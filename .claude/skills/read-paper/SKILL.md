@@ -20,6 +20,8 @@ description: Find a paper's PDF, read it in full, write a structured note for it
 - How to add each PDF: open the link on campus or signed in to the library, download the PDF, and drag it onto the item in Zotero (it becomes that item's attachment and syncs). Or save it in `pdfs/` as `KEY_Author.pdf`. Afterwards run `missing-pdfs` or `pdf` again to see what is still missing.
 - **Off campus:** if the user's library has a proxy address (EZproxy or similar, often called "off-campus access"), the links can open through it. Ask the user for the address from their library's website; never guess it. It must be a prefix that goes in front of a web address, such as `https://proxy.example.edu/login?url=`. Add it to `zotero.json` as `"proxy": "..."`, run `missing-pdfs` again, and ask the user to try one link. If their library uses a different kind of address (for example `doi-org.proxy.example.edu`), say that this is not supported and leave the links plain.
 
+**Putting PDFs from `pdfs/` into Zotero** (only when the user asks): `zotero upload ITEMKEY ...` or `zotero upload --collection "NAME"` shows which files would be attached to which items; show the preview, and after a clear yes repeat it with `--yes`. It takes files named `KEY.pdf` or `KEY_anything.pdf`, never replaces a PDF Zotero already has, and uses the storage of the library's owner. In a group library every member can open the files: say so. If it stops with HTTP 403 or 413, tell the user what it says.
+
 Reading a PDF: use the Read tool with page ranges for long papers. If the text cannot be read (a scan without text), say so.
 
 ## Zotero's text, when the PDF is not on this computer: `fulltext`

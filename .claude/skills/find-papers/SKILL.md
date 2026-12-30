@@ -45,7 +45,7 @@ Scoping and systematic reviews: `notes/search_log.md` holds the rest of the reco
 ## Check before adding
 - `zotero has DOI-or-title ...`: "IN LIBRARY", "SIMILAR" (probably the same paper with a slightly different title: ask), or "MISSING".
 - **Never fabricate.** OpenAlex and Crossref records are what exists; do not "complete" a citation from memory. If a paper the user mentions cannot be found, say so.
-- Works without a DOI (`openalex:W...`): `add-doi` cannot add them. Give the user the details to add by hand in Zotero, or look for a DOI on the publisher's page.
+- Works without a DOI (`openalex:W...`): `add-doi` cannot add them. Give the user the details to add by hand in Zotero, or look for a DOI on the publisher's page. For a web page or blog post: `add-web` (details taken from the page itself; preview, then `--yes`).
 
 ## Paywalled papers
 Search results without ", open access" are probably paywalled. Do **not** add them to Zotero unless the user asks. List them in the candidates file and in chat with the full details and a clickable DOI link (`https://doi.org/DOI`), so the user can open them with their institution's access and decide.

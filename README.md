@@ -9,8 +9,9 @@ Works on **Windows** and **Mac**, with nothing else to install.
 | Claude can | Claude cannot |
 |---|---|
 | Search for papers (OpenAlex) and follow their citations; find works that several of your papers cite but you don't have; rerun your searches later for what is new | Open paywalled papers or use your university login |
-| Check what is already in your library, by DOI or title | Delete papers or collections, or edit a paper's details |
-| Add papers by DOI, checked against Crossref, after your OK | Add papers without a DOI (you add those by hand) |
+| Check what is already in your library, by DOI or title | Delete papers or collections |
+| Add papers by DOI, checked against Crossref, and web pages, after your OK | Add books and papers without a DOI (you add those by hand) |
+| Correct a paper's details (title, year, DOI, author names), showing the old and new values first | Merge duplicates (you do that in Zotero) |
 | Sort your library: put papers into collections, move them between collections, create, rename and rearrange collections, set reading status | Search Web of Science, Scopus or other subscription databases |
 | Find your PDFs, download legal open-access copies, read them, and read your own highlights and notes from Zotero | See your Zotero key |
 | Write reading notes; if you ask, write a literature review in formal academic prose with APA citations, check every citation (and whether any cited paper was retracted), make reference lists in any style | Guarantee a complete systematic search on its own |
@@ -72,12 +73,15 @@ Other things to try:
 - *"Summarise my highlights on these three papers."* (Highlights and comments you made in Zotero's PDF reader.)
 - *"Which papers in my Hope collection have no PDF yet? Give me the links."*
 - *"Sort my Hope collection into themes."* (Claude reads the abstracts, writes a plan with a reason for each paper, and changes nothing until you approve it. Empty collections are left for you to delete.)
+- *"Attach the PDFs in my pdfs folder to their papers in Zotero."* (Files named with the paper's Zotero key. A PDF that is already there is never replaced.)
+- *"Fix the missing years and the titles in capitals in my Hope collection."* (Claude looks the details up and shows every change before making it.)
+- *"Add this journal policy page to Zotero: [link]."*
 - *"Make a BibTeX file of my Hope collection."*
 - *"Where were we?"* (Claude keeps `notes/STATUS.md` up to date at the end of each session.)
 
 **You'll see a permission prompt before Claude changes anything in Zotero.** Read the preview first. Claude never deletes.
 
-**Paywalled papers:** Claude can't open them. When it finds one, it lists it with its DOI link and adds it to Zotero only if you ask. For papers already in your library, ask *"Which papers in my Hope collection have no PDF?"*: Claude lists each one with its full reference and a link. Open the link (on campus, or signed in to your library), download the PDF, and drag it onto the item in Zotero (or save it in the `pdfs` folder). Then ask Claude to read it. Never give Claude your university login.
+**Paywalled papers:** Claude can't open them. When it finds one, it lists it with its DOI link and adds it to Zotero only if you ask. For papers already in your library, ask *"Which papers in my Hope collection have no PDF?"*: Claude lists each one with its full reference and a link. Open the link (on campus, or signed in to your library), download the PDF, and drag it onto the item in Zotero (or save it in the `pdfs` folder; Claude can then attach it to the item in Zotero for you, if you ask). Then ask Claude to read it. Never give Claude your university login.
 
 *Off campus?* If your library has a proxy address (often called "off-campus access"; it looks like `https://proxy.youruniversity.edu/login?url=`), give it to Claude once and the links will open through it.
 

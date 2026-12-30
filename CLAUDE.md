@@ -46,6 +46,9 @@ In the skills, `zotero <command>` means the right one of these. `zotero help` li
 | `whats-new [--since YYYY-MM-DD]`: the recorded searches again, for works published since (OpenAlex) | |
 | `extraction-table`: `notes/extraction.csv` from the papers' "Data extraction" sections (no Zotero needed) | |
 | `prisma`: `notes/prisma.svg`, the PRISMA flow diagram, from the counts in `notes/search_log.md`, with a check of the sums | |
+| | `add-web URL title=T accessed=YYYY-MM-DD [author="Last, First"] [org=NAME] [site=NAME] [date=D] [type=blogPost] \| FILE [--collection C]`: web pages without a DOI. It does not open the page: take every detail from the page itself, and leave out a date the page does not show. FILE: an address per line, then indented `field: value` lines |
+| | `edit KEY FIELD=VALUE ... \| FILE`: correct details of items (title, date, DOI, itemType, author2="Last, First"); shows old and new values, never empties a field. FILE: a key per line, then indented `field: value` lines. Values come from Crossref or the paper, never from memory |
+| | `upload KEY ... \| --collection C`: the PDFs in `pdfs/` onto their items in Zotero (skips items that already have one; `pdf` and `missing-pdfs` also count local files, so use this preview to see what is not in Zotero yet) |
 | `fetch-oa KEY-or-DOI ...`: legal open-access PDFs into `pdfs/` | `tag KEY tag ...`: add tags (never removes) |
 | `cite KEY ... \| --collection C [--style S] [--format text\|bibtex\|ris]` | `status read-full\|abstract-only\|to-pull KEY ...`: the reading status |
 | `check FILE`: the `[@ITEMKEY]` citations in a note (library, reading status, retractions) | `new-collection NAME [--parent C]`, `rename-collection C NEW NAME`, `move-collection C --parent P \| --top` |

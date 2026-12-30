@@ -5,7 +5,7 @@ description: Make reference lists in a citation style (APA by default) from Zote
 
 # Cite and export
 
-`zotero` below means `./zotero.sh` (Mac; Windows in Git Bash) or `.\zotero.cmd` (Windows PowerShell; see CLAUDE.md for which characters to avoid there). The references are formatted by Zotero itself, from the user's own records: do not retype or "fix" them by hand. If a reference looks wrong, the record in Zotero needs correcting; tell the user which field.
+`zotero` below means `./zotero.sh` (Mac; Windows in Git Bash) or `.\zotero.cmd` (Windows PowerShell; see CLAUDE.md for which characters to avoid there). The references are formatted by Zotero itself, from the user's own records: do not retype or "fix" them by hand. If a reference looks wrong, the record in Zotero needs correcting: tell the user which field, and offer to correct it with `zotero edit` (values from Crossref or the paper itself; preview, then `--yes`).
 
 ## Reference lists
 - Specific items: `zotero cite ITEMKEY ITEMKEY ...`

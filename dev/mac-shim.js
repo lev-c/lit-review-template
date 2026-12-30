@@ -49,6 +49,7 @@ function makeShim(work, port) {
         if (cmd === "/usr/bin/mktemp -d -t zotero-helper") { const d = path.join(work, "tmp" + ++tmpN + "-" + Date.now()); fs.mkdirSync(d); return fwd(d) + "\n"; }
         const base = env.ZOTERO_DOWN ? "http://127.0.0.1:9" : "http://127.0.0.1:" + port;
         const bashCmd = cmd.split("/usr/bin/security").join("bash " + fwd(fakeSecurity))
+          .split("/usr/bin/stat -f '%z %m'").join("stat -c '%s %Y'").split("/sbin/md5 -q ").join("md5sum < ").split("/bin/cat").join("cat")
           .split("/usr/bin/curl").join("curl").split("/usr/bin/sed").join("sed").split("/usr/bin/head").join("head")
           .split("/bin/rm").join("rm").split("/bin/mkdir").join("mkdir").split("/bin/sleep").join("sleep")
           .split("https://api.zotero.org").join(base).split("https://api.openalex.org").join(base + "/openalex")

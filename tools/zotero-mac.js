@@ -103,6 +103,27 @@ function run(argv) {
         if (!isPdf) { try { sh("/bin/rm -f " + quote(dest)); } catch (e) { /* nothing to remove */ } }
         return { status: status, isPdf: isPdf };
       },
+      fileFacts: function (rel) {
+        var path = quote(inProject(rel));
+        try {
+          var sizeTime = sh("/usr/bin/stat -f '%z %m' " + path).trim().split(" ");
+          return { size: parseInt(sizeTime[0], 10), mtime: parseInt(sizeTime[1], 10) * 1000,
+            md5: sh("/sbin/md5 -q " + path).trim().slice(0, 32), isPdf: sh("/usr/bin/head -c 4 " + path) === "%PDF" };
+        } catch (e) { return null; }
+      },
+      // Sends a file to the storage address Zotero gave for it. The Zotero key is NOT sent (the address carries its own
+      // one-time permission).
+      sendFile: function (url, contentType, prefix, rel, suffix) {
+        var base = tempDir() + "/send" + (++counter), body = quote(base + ".body");
+        writeText(base + ".prefix", prefix);
+        writeText(base + ".suffix", suffix);
+        try {
+          sh("/bin/cat " + quote(base + ".prefix") + " " + quote(inProject(rel)) + " " + quote(base + ".suffix") + " > " + body);
+          return parseInt(sh("/usr/bin/curl -sS --max-time 600 -X POST -H " + quote("Content-Type: " + contentType) + " -H 'Expect:' --data-binary " +
+            quote("@" + base + ".body") + " -o /dev/null -w '%{http_code}' " + quote(url)), 10) || 0;
+        } catch (e) { return 0; }
+        finally { try { sh("/bin/rm -f " + body); } catch (e2) { /* the temporary folder is removed at the end */ } }
+      },
       out: function (line) { writeTo(stdout, line + "\n"); },
       readConfig: function () { var t = readText(configPath); return t ? JSON.parse(t) : null; },
       writeConfig: function (obj) { writeText(configPath, JSON.stringify(obj, null, 2) + "\n"); },

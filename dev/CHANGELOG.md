@@ -1,5 +1,19 @@
 # Changelog: literature-review template
 
+## Unreleased (upload PDFs to Zotero, correct records, add web pages)
+- New command `add-web URL title=... accessed=... | FILE [--collection C] [--yes]` in both helpers: adds web pages and blog posts from the
+  details given (the page is not opened). Preview first; skips addresses already in the library (compared without http(s), www, a final
+  slash or case); refuses entries without a title or access date. Prints the new item keys. 3 new scenarios (60 in all).
+- New command `edit ITEMKEY FIELD=VALUE [...] | FILE [--yes]` in both helpers: corrects fields of items, their type and the names of
+  authors (`author2`). Fields are checked against Zotero's list for the item type. Preview with old and new values; refuses to empty a
+  field, and a type change that would lose a filled-in field. 3 new scenarios.
+- New command `upload ITEMKEY [...] | --collection C [--yes]` in both helpers: attaches the PDFs in `pdfs/` (`KEY.pdf`, `KEY_*.pdf`) to their
+  items as stored files (Zotero Web API v3 file upload: attachment record, permission, storage, register). Preview first. Skips items that
+  have a PDF in Zotero, files that are not PDFs, and keys with several files; `If-None-Match: *`, so no file is ever replaced. The Zotero
+  key is not sent to the storage address. A record left without its file is reported and finished by the next run. 403 and 413 stop.
+- CLAUDE.md, README.md, the read-paper, find-papers and cite-and-export skills and the Mac checklist updated; 5 new scenarios for `upload`;
+  the mock server simulates the storage.
+
 ## 2026-12-22 (a shorter start; writing only on request, in APA style)
 - start-review asks one question (the research question or guiding topic; papers and a collection optional) instead of a
   seven-part interview. Type of review, scope, criteria and audience are asked only when the user wants a scoping or systematic review,

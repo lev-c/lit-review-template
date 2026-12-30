@@ -122,7 +122,8 @@ function runMacSide(root, args, sc) {
 const normPs = (s) => s.split(".\\zotero.cmd").join("./zotero.sh").split("setup-windows.bat").join("setup-mac.command");
 const normPort = (s) => s.replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:PORT");
 const normLog = (s) => s.replace(/^\| \d{4}-\d\d-\d\d \d\d:\d\d \|/gm, "| DATE |");
-const normReq = (q) => ({ ...q, writeToken: q.writeToken ? /^[0-9a-f]{32}$/.test(q.writeToken) : null });
+const normReq = (q) => ({ ...q, body: typeof q.body === "string" ? q.body.replace(/&mtime=\d+000$/, "&mtime=TIME") : q.body,   // the test files are written at different moments
+  writeToken: q.writeToken ? /^[0-9a-f]{32}$/.test(q.writeToken) : null });
 
 const scenarios = [];
 const scenario = (name, opts, steps, expect) => scenarios.push({ name, ...opts, steps, expect });
@@ -388,6 +389,107 @@ scenario("pdf: where each PDF is", { files: { [`pdfs/${K(8)}_Author8 2008.pdf`]:
     `IN PROJECT     ${K(8)}  pdfs/${K(8)}_Author8 2008.pdf`, `NO PDF         ${K(9)}  Author9 (2009)  Paper 9 on democratic hope  (try: fetch-oa ${K(9)})`,
     "NOT IN LIBRARY NOPE2222", ""].join("\n"));
 });
+const UPLOAD_FILES = { [`pdfs/${K(8)}_Author8.pdf`]: "%PDF-1.4 eight", [`pdfs/${K(10)}.pdf`]: "%PDF-1.4 ten", [`pdfs/${K(5)}_x.pdf`]: "%PDF-1.4 five",
+  [`pdfs/${K(12)}_a.pdf`]: "%PDF a", [`pdfs/${K(12)}_b.pdf`]: "%PDF b", [`pdfs/${K(13)}.pdf`]: "<html>" };
+scenario("upload: preview, then --yes, then nothing left to do", { files: UPLOAD_FILES }, [
+  ["upload", K(8), K(10), K(5), K(9), K(12), K(13), "NOPE2222"], ["upload", K(8), K(10), "--yes"], ["upload", K(8), "--yes"], ["upload"]], ([p, y, again, usage], reqs) => {
+  assert.strictEqual(p.out, ["NOT FOUND NOPE2222 : no item with this key in the library",
+    `PLAN upload pdfs/${K(8)}_Author8.pdf (0.1 MB)`, `     to: ${K(8)}  Author8 (2008)  Paper 8 on democratic hope`,
+    `PLAN upload pdfs/${K(10)}.pdf (0.1 MB)`, `     to: ${K(10)}  Author10 (2010)  Paper 10 on democratic hope`,
+    `ALREADY IN ZOTERO ${K(5)}  Author5 (2005)  Paper 5 on democratic hope`, `NO PDF IN pdfs/ ${K(9)}  Author9 (2009)  Paper 9 on democratic hope`,
+    `SEVERAL PDFS ${K(12)} : ${K(12)}_a.pdf, ${K(12)}_b.pdf  (keep one with this key in its name)`, `NOT A PDF pdfs/${K(13)}.pdf`, "",
+    "2 PDFs to upload, 0.1 MB in all. They use the Zotero storage of the library's owner, and everyone in a group library can open them.",
+    "Preview only - nothing was written. Repeat the command with --yes to upload these files.", ""].join("\n"));
+  assert.ok(y.out.endsWith(`UPLOADED ${K(8)}  pdfs/${K(8)}_Author8.pdf\nUPLOADED ${K(10)}  pdfs/${K(10)}.pdf\nUploaded: 2; failed: 0\n`), y.out + y.err);
+  assert.strictEqual(again.out, `ALREADY IN ZOTERO ${K(8)}  Author8 (2008)  Paper 8 on democratic hope\n`);
+  assert.strictEqual(usage.err, "Usage: upload ITEMKEY [ITEMKEY ...] | --collection KEY-or-name [--yes]\n");
+  const posts = reqs.filter((q) => q.method === "POST"), stored = posts.filter((q) => q.path.startsWith("/storage/"));
+  assert.strictEqual(posts.length, 6, "record, permission, file, register; then record, permission (Zotero already has that file)");
+  assert.ok(stored.length === 1 && stored[0].key === null && stored[0].auth === null, "the key is not sent to the storage");
+  assert.ok(posts.filter((q) => q.path.endsWith("/file")).every((q) => q.ifNoneMatch === "*"), "never replaces a file");
+});
+scenario("upload: a file that does not arrive is reported, the others continue", { files: UPLOAD_FILES, upload: "storageFails=" + K(8) }, [
+  ["upload", K(8), K(10), "--yes"], ["upload", K(8), "--yes"]], ([r, again], reqs) => {
+  assert.ok(r.out.includes(`FAILED ${K(8)} : the file did not reach Zotero's storage (HTTP 403). The attachment record NEWI2223 has no file yet: run the same command again to finish it, or delete it in Zotero.`), r.out);
+  assert.ok(r.out.endsWith("Uploaded: 1; failed: 1\n"), r.out);
+  assert.ok(again.out.includes("NEWI2223 has no file yet"), again.out);
+  assert.strictEqual(reqs.filter((q) => q.method === "POST" && q.path === "/groups/42/items").length, 2, "the unfinished record is used again");
+});
+for (const [status, text] of [[403, "Zotero does not allow file uploads here (HTTP 403)"], [413, "the file does not fit in the Zotero storage of the library's owner (HTTP 413)"]]) {
+  scenario(`upload: refused with ${status} stops`, { files: UPLOAD_FILES, upload: "status=" + status }, [["upload", K(8), K(10), "--yes"]], ([r], reqs) => {
+    assert.ok(r.err.startsWith(`Stopped at ${K(8)}: ${text}`), r.err);
+    assert.strictEqual(r.code, 1);
+    assert.strictEqual(reqs.filter((q) => q.method === "POST").length, 2, "nothing is tried after the refusal");
+  });
+}
+scenario("add-web: one page, preview then --yes; the same address is then skipped", {}, [
+  ["add-web", "https://www.example.org/Policy/", "title=Is “AI” allowed?", "org=Hope, Inc.", "author=Pérez, Ana", "site=Example", "date=2026-08-11", "accessed=2026-12-30", "--collection", "skepticism"],
+  ["add-web", "https://www.example.org/Policy/", "title=Is “AI” allowed?", "org=Hope, Inc.", "author=Pérez, Ana", "site=Example", "date=2026-08-11", "accessed=2026-12-30", "--collection", "skepticism", "--yes"],
+  ["add-web", "http://example.org/policy#top", "title=Other", "accessed=2026-12-30", "--collection", "COLLB"]], ([p, y, again], reqs) => {
+  assert.strictEqual(p.out, ["PLAN [webpage]: Hope, Inc.; Pérez, Ana (2026-08-11). Is “AI” allowed? Example. https://www.example.org/Policy/ (accessed 2026-12-30)",
+    "Collection: Skepticism", "", "Preview only - nothing was written. Repeat the command with --yes to add these 1 items.", ""].join("\n"));
+  assert.ok(y.out.endsWith("ADDED NEWI2223 : Is “AI” allowed?\n"), y.out + y.err);
+  assert.strictEqual(again.out, "SKIP (already in library, NEWI2223): http://example.org/policy#top  (to put it in the collection: file NEWI2223 --collection COLLB)\n");
+  assert.deepStrictEqual(reqs.filter((q) => q.method === "POST").map((q) => q.body), [[{ itemType: "webpage", title: "Is “AI” allowed?",
+    creators: [{ creatorType: "author", name: "Hope, Inc." }, { creatorType: "author", firstName: "Ana", lastName: "Pérez" }],
+    websiteTitle: "Example", date: "2026-08-11", url: "https://www.example.org/Policy/", accessDate: "2026-12-30", collections: ["COLLB"] }]]);
+});
+scenario("add-web: from a file; blog post, page without author or date, repeats and refusals", { files: {
+  "notes/w.txt": "# pages\nhttps://a.example/x\n  type: blogPost\n  title: A: b\n  org: Blog Team\n  site: The Blog\n  accessed: 2026-12-30\n\nhttps://b.example/\n  title: B\n  accessed: 2026-12-30\nhttps://A.example/x/\n  title: again\n" +
+    "https://c.example\n  author: OneName\n  nosuch: 1\n  type: book\n", "notes/bad.txt": "https://a.example\ntitle: x\n" } }, [
+  ["add-web", "notes/w.txt", "--yes"], ["add-web", "notes/bad.txt"], ["add-web", "notes/none.txt"], ["add-web"], ["add-web", "https://a.example"]], ([y, bad, none, u1, u2], reqs) => {
+  assert.strictEqual(y.out, ["PLAN [blogPost]: Blog Team (no date). A: b. The Blog. https://a.example/x (accessed 2026-12-30)",
+    "PLAN [webpage]: (no author) (no date). B. https://b.example/ (accessed 2026-12-30)", "SKIP (listed twice): https://A.example/x/",
+    'CANNOT ADD https://c.example : author must be written "Last, First" (for an organization, use org); unknown field nosuch; no title; accessed must be the date the page was read, as YYYY-MM-DD; type must be webpage or blogPost',
+    "ADDED NEWI2223 : A: b", "ADDED NEWI2224 : B", ""].join("\n"));
+  assert.strictEqual(bad.err, 'Line 2 of notes/bad.txt is not a web address or an indented "field: value". Nothing was added.\n');
+  assert.strictEqual(none.err, "No file notes/none.txt in this project.\n");
+  [u1, u2].forEach((r) => assert.match(r.err, /^Usage: add-web/));
+  const post = reqs.filter((q) => q.method === "POST");
+  assert.strictEqual(post.length, 1);
+  assert.deepStrictEqual(post[0].body[0], { itemType: "blogPost", title: "A: b", creators: [{ creatorType: "author", name: "Blog Team" }], blogTitle: "The Blog", url: "https://a.example/x", accessDate: "2026-12-30" });
+  assert.deepStrictEqual(post[0].body[1], { itemType: "webpage", title: "B", creators: [], url: "https://b.example/", accessDate: "2026-12-30" });
+});
+scenario("add-web: read-only key", { config: { ...CONFIG, write: false } }, [["add-web", "https://a.example", "title=A", "accessed=2026-12-30"], ["add-web", "https://a.example", "title=A", "accessed=2026-12-30", "--yes"]], ([p, y], reqs) => {
+  assert.ok(p.out.includes("can only read, so --yes will not work"), p.out);
+  assert.match(y.err, /^This project's Zotero key can only read, so nothing was changed\./);
+  assert.ok(reqs.every((q) => q.method === "GET"));
+});
+scenario("edit: one item, preview then --yes; old values shown, other fields kept", {}, [
+  ["edit", K(1), "title=Hope: a “new” title", "date=2019-05-01", "volume=7", "author1=Pérez Soto, Ana"], ["edit", K(1), "title=Hope: a “new” title", "volume=7", "author1=Pérez Soto, Ana", "--yes"],
+  ["edit", K(1), "volume=7"], ["edit", K(1), "title="], ["edit"]], ([p, y, again, empty, usage], reqs) => {
+  assert.strictEqual(p.out, [`PLAN ${K(1)} : Esperanza y política: un análisis`, "     title: Esperanza y política: un análisis -> Hope: a “new” title",
+    "     volume: (empty) -> 7", "     author1: Pérez, Ana -> Pérez Soto, Ana", "", "Preview only - nothing was written. Repeat the command with --yes to change these 1 items.", ""].join("\n"));
+  assert.ok(y.out.endsWith(`Changed ${K(1)}\n`), y.out + y.err);
+  assert.ok(again.out.startsWith(`ALREADY CORRECT ${K(1)}`), again.out);
+  assert.match(empty.err, /^Usage: edit/); assert.match(usage.err, /^Usage: edit/);
+  assert.deepStrictEqual(reqs.filter((q) => q.method === "POST").map((q) => q.body), [[{ key: K(1), version: 101, title: "Hope: a “new” title", volume: "7",
+    creators: [{ creatorType: "author", firstName: "Ana", lastName: "Pérez Soto" }] }]]);
+});
+scenario("edit: refusals", {}, [["edit", K(2), "nosuch=1"], ["edit", K(2), "itemType=nosuch"], ["edit", K(2), "author9=A, B"], ["edit", K(2), "author1=OneName"], ["edit", "NOTE2223", "title=x"], ["edit", "notes/none.txt"]],
+  ([field, type, nr, name, note, file], reqs) => {
+    assert.strictEqual(field.out, `CANNOT EDIT ${K(2)} : a journalArticle has no field nosuch\n`);
+    assert.strictEqual(type.out, `CANNOT EDIT ${K(2)} : Zotero has no item type "nosuch"\n`);
+    assert.strictEqual(nr.out, `CANNOT EDIT ${K(2)} : there is no author9\n`);
+    assert.strictEqual(name.out, `CANNOT EDIT ${K(2)} : author1 must be written "Last, First"\n`);
+    assert.ok(note.out.startsWith("SKIP NOTE2223"));
+    assert.strictEqual(file.err, "No file notes/none.txt in this project.\n");
+    assert.ok(reqs.every((q) => q.method === "GET"));
+  });
+scenario("edit: from a file, with an item type change; one that would lose data is refused", { files: {
+  "notes/e.txt": `# comment\n${K(3)} Author\n  itemType: manuscript\n  manuscriptType: Working paper\n\n${K(1)}\n  volume: 7\n`,
+  "notes/lose.txt": `${K(1)}\n  itemType: manuscript\n`, "notes/bad.txt": `${K(1)}\nvolume: 7\n` } }, [
+  ["edit", "notes/e.txt", "--yes"], ["edit", "notes/lose.txt", "--yes"], ["edit", "notes/bad.txt", "--yes"]], ([y, lose, bad], reqs) => {
+  assert.ok(y.out.includes("     itemType: journalArticle -> manuscript\n     manuscriptType: (empty) -> Working paper\n") && y.out.endsWith(`Changed ${K(3)}\nChanged ${K(1)}\n`), y.out + y.err);
+  assert.strictEqual(lose.out, `CANNOT EDIT ${K(1)} : a manuscript has no field volume (now: 7)\n`);
+  assert.strictEqual(bad.err, 'Line 2 of notes/bad.txt is not an item key or an indented "field: value". Nothing was changed.\n');
+  assert.strictEqual(reqs.filter((q) => q.method === "POST").length, 1);
+});
+scenario("upload: read-only key", { files: UPLOAD_FILES, config: { ...CONFIG, write: false } }, [["upload", K(8)], ["upload", K(8), "--yes"]], ([p, y], reqs) => {
+  assert.ok(p.out.includes("can only read, so --yes will not work"), p.out);
+  assert.match(y.err, /^This project's Zotero key can only read, so nothing was changed\./);
+  assert.ok(reqs.every((q) => q.method === "GET"));
+});
 scenario("fetch-oa", {}, [["fetch-oa", K(8), K(9), K(10), K(13), K(14), K(4), "10.7777/x.31", "nonsense", "10.1234/unknown"], ["fetch-oa", K(8)]], ([r, again], reqs, roots) => {
   assert.strictEqual(normPort(r.out), [`SAVED          pdfs/${K(8)}_Author2008.pdf  (from 127.0.0.1:PORT)`,
     `COULD NOT DOWNLOAD doi:10.5555/p.9  open http://127.0.0.1:PORT/files/landing9 in your browser and save the PDF as pdfs/${K(9)}_Author2009.pdf`,
@@ -622,6 +724,7 @@ try {
       control(servers[side], "/__reset");
       if (sc.arm429) control(servers[side], "/__rate429?n=" + sc.arm429);
       if (sc.stale) control(servers[side], "/__stale?key=" + sc.stale);
+      if (sc.upload) control(servers[side], "/__upload?" + sc.upload);
       if (sc.oa429) control(servers[side], "/__oa429");
       if (side === "real") setRealKeys(sc);
       results[side] = sc.steps.map((args) => (side === "mac" ? runMacSide(roots.mac, args, sc) : side === "real" ? runReal(roots.real, args) : runPs(roots.ps, roots.psHome, args, sc)));
